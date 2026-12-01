@@ -446,6 +446,20 @@ td.nowrap .mini+.mini{margin-left:5px}
 .pv-note .ico{font-size:28px;display:block;margin-bottom:10px}
 .pv-note b{color:var(--fg);font-weight:600}
 .pv-note .ext{font-family:var(--font-num);color:var(--accent)}
+.pv-note .act-row{display:flex;gap:9px;justify-content:center;margin-top:16px;flex-wrap:wrap}
+.pv-state{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:var(--fg2);font-size:var(--fs-base);text-align:center;padding:20px}
+.pv-state .ico{font-size:30px;line-height:1}
+.pv-state b{color:var(--fg);font-size:var(--fs-md)}
+.pv-state small{color:var(--fg3);max-width:560px;line-height:1.7}
+.pv-pdf{display:flex;flex-direction:column;width:100%;height:100%;min-height:0;gap:8px}
+.pv-pdfbar{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-sm);padding:6px 10px}
+.pv-pdfbar button{min-width:64px;padding:5px 10px;border:1px solid var(--line2);background:var(--panel);color:var(--fg);border-radius:var(--r-xs);cursor:pointer;font-size:var(--fs-sm)}
+.pv-pdfbar button:hover:not(:disabled){background:var(--hover)}
+.pv-pdfbar button:disabled{opacity:.45;cursor:default}
+.pv-pdfbar .pg{font-family:var(--font-num);font-size:var(--fs-sm);color:var(--fg2);min-width:86px;text-align:center}
+.pv-pdfstage{flex:1;min-height:0;overflow:auto;display:flex;align-items:flex-start;justify-content:center;background:var(--panel2);border:1px solid var(--line);border-radius:var(--r-sm);padding:16px}
+.pv-pdfstage canvas{background:#fff;box-shadow:var(--shadow-2);max-width:100%;height:auto}
+.pv-text{width:100%;height:100%;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-sm);padding:16px;white-space:pre-wrap;word-break:break-word;font:12px/1.7 var(--font-num);color:var(--fg)}
 .pv-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-top:1px solid var(--line);background:var(--panel)}
 .pv-foot .tip{font-size:var(--fs-xs);color:var(--fg3)}
 .pv-foot .acts{display:flex;gap:9px}
@@ -812,6 +826,7 @@ body.locked .wrap{display:none}
 </section>
 
 <script src="data.js"></script>
+<script src="vendor/pdf.min.js"></script>
 <script>
 'use strict';
 const SELF_HOSTED = typeof location !== 'undefined' && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(location.host);
@@ -843,6 +858,124 @@ function pvBtn(a, cls, ctx) {
     : `data-pv-id="${esc(a.fileId || '')}" data-pv-inst="${esc((ctx && ctx.inst) || '')}" data-pv-flow="${ctx && ctx.flow ? '1' : ''}"`;
   return `<button class="${cls}" type="button" ${attrs} data-pv-name="${name}" data-pv-type="${esc(a.fileType || '')}" data-pv-size="${Number(a.fileSize) || 0}" title="预览 ${name}">👁 预览</button>`;
 }
+let PV_TOKEN = 0;
+// GitHub Release / 对象存储附件：X-Frame-Options: deny + Content-Disposition: attachment，
+// 浏览器既不能 iframe 内嵌，也不能跨站 fetch，只能明确提示下载，不能留空白。
+function pvExternalBlocked(url) {
+  return /github\.com\/.+\/releases\/download\/|release-assets\.githubusercontent\.com|objects\.githubusercontent\.com/i.test(url);
+}
+function pvFallback(body, name, url, title, detail) {
+  body.innerHTML = '';
+  const box = el('div', 'pv-state');
+  const ico = el('div', 'ico'); ico.textContent = '🔒';
+  const b = el('b'); b.textContent = title;
+  const small = el('small'); small.textContent = detail || '浏览器安全限制导致无法在页面内预览，请下载后查看原件。';
+  const row = el('div', 'act-row');
+  const dl = el('button', 'btn p'); dl.type = 'button'; dl.textContent = '下载后查看';
+  dl.addEventListener('click', () => { const a = $('#pvDl'); if (a && a.href && a.href !== '#') a.click(); });
+  const cp = el('button', 'btn'); cp.type = 'button'; cp.textContent = '复制下载链接';
+  cp.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(url); toast('下载链接已复制'); }
+    catch (_) { toast('复制失败，请右键「下载文件」复制链接'); }
+  });
+  row.append(dl, cp); box.append(ico, b, small, row); body.appendChild(box);
+}
+function pvLoading(body, text) {
+  body.innerHTML = '';
+  const box = el('div', 'pv-state');
+  const ico = el('div', 'ico'); ico.textContent = '⏳';
+  const b = el('b'); b.textContent = text;
+  box.append(ico, b); body.appendChild(box);
+}
+async function pvFetchBuffer(url) {
+  const r = await fetch(url, { mode: 'cors', credentials: 'omit' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return await r.arrayBuffer();
+}
+async function renderPdfPreview(url, name, body, token) {
+  if (pvExternalBlocked(url)) {
+    pvFallback(body, name, url, '该 PDF 需在下载后查看',
+      '附件存放在 GitHub Release 服务器，浏览器禁止页面内嵌且不允许跨站读取。请点「下载后查看」保存原件。');
+    return;
+  }
+  pvLoading(body, '正在加载 PDF…');
+  if (typeof pdfjsLib === 'undefined') {
+    pvFallback(body, name, url, 'PDF 查看器未加载', '页面组件未能加载，请刷新后重试，或下载文件后查看。');
+    return;
+  }
+  let buf;
+  try {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+    buf = await pvFetchBuffer(url);
+  } catch (err) {
+    if (token === PV_TOKEN) pvFallback(body, name, url, '无法在页面内读取该 PDF', '下载地址不允许跨站读取：' + (err && err.message ? err.message : String(err)));
+    return;
+  }
+  if (token !== PV_TOKEN) return;
+  let pdf;
+  try { pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise; }
+  catch (err) {
+    if (token === PV_TOKEN) pvFallback(body, name, url, 'PDF 打开失败', err && err.message ? err.message : String(err));
+    return;
+  }
+  if (token !== PV_TOKEN) return;
+  const wrap = el('div', 'pv-pdf');
+  const bar = el('div', 'pv-pdfbar');
+  const prev = el('button'); prev.type = 'button'; prev.textContent = '◀ 上一页';
+  const info = el('span', 'pg');
+  const next = el('button'); next.type = 'button'; next.textContent = '下一页 ▶';
+  const zoomOut = el('button'); zoomOut.type = 'button'; zoomOut.textContent = '−';
+  const zoomIn = el('button'); zoomIn.type = 'button'; zoomIn.textContent = '+';
+  bar.append(prev, info, next, zoomOut, zoomIn);
+  const stage = el('div', 'pv-pdfstage');
+  wrap.append(bar, stage); body.innerHTML = ''; body.appendChild(wrap);
+  let pageNo = 1, zoom = 1, drawing = false;
+  async function draw() {
+    if (token !== PV_TOKEN || drawing) return;
+    drawing = true;
+    prev.disabled = pageNo <= 1; next.disabled = pageNo >= pdf.numPages;
+    info.textContent = pageNo + ' / ' + pdf.numPages + ' · ' + Math.round(zoom * 100) + '%';
+    pvLoading(stage, '正在渲染第 ' + pageNo + ' 页…');
+    try {
+      const page = await pdf.getPage(pageNo);
+      if (token !== PV_TOKEN) return;
+      const base = page.getViewport({ scale: 1 });
+      const avail = Math.max(320, stage.clientWidth - 40);
+      const scale = Math.min(2.4, Math.max(0.35, avail / base.width)) * zoom;
+      const vp = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
+      canvas.style.width = canvas.width + 'px'; canvas.style.height = canvas.height + 'px';
+      const ctx = canvas.getContext('2d');
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      if (token === PV_TOKEN) { stage.innerHTML = ''; stage.appendChild(canvas); }
+    } catch (err) {
+      if (token === PV_TOKEN) pvFallback(body, name, url, 'PDF 渲染失败', err && err.message ? err.message : String(err));
+    } finally { drawing = false; }
+  }
+  prev.addEventListener('click', () => { if (pageNo > 1) { pageNo--; draw(); } });
+  next.addEventListener('click', () => { if (pageNo < pdf.numPages) { pageNo++; draw(); } });
+  zoomOut.addEventListener('click', () => { zoom = Math.max(0.5, Math.round((zoom - 0.2) * 10) / 10); draw(); });
+  zoomIn.addEventListener('click', () => { zoom = Math.min(2.5, Math.round((zoom + 0.2) * 10) / 10); draw(); });
+  draw();
+}
+async function renderTextPreview(url, name, body, token) {
+  if (pvExternalBlocked(url)) {
+    pvFallback(body, name, url, '该文本需在下载后查看', '附件服务器不允许页面内读取，请下载后查看原件。');
+    return;
+  }
+  pvLoading(body, '正在读取文本…');
+  try {
+    const r = await fetch(url, { mode: 'cors', credentials: 'omit' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const txt = await r.text();
+    if (token !== PV_TOKEN) return;
+    body.innerHTML = '';
+    const pre = el('pre', 'pv-text'); pre.textContent = txt; body.appendChild(pre);
+  } catch (err) {
+    if (token === PV_TOKEN) pvFallback(body, name, url, '无法在页面内读取该文本', err && err.message ? err.message : String(err));
+  }
+}
 function openPreview(o) {
   const box = $('#pvBox'); if (!box) return;
   const url = String(o.url || ''), name = String(o.name || '附件'), ext = pvExt(o);
@@ -852,14 +985,21 @@ function openPreview(o) {
   if (url && url !== '#') { dl.href = url; dl.setAttribute('download', name); dl.style.display = ''; }
   else { dl.href = '#'; dl.style.display = 'none'; }
   const body = $('#pvBody'); body.innerHTML = '';
+  const token = ++PV_TOKEN;
   if (!url || url === '#') {
     body.innerHTML = `<div class="pv-note"><span class="ico">🔒</span><b>暂时无法预览</b><br>该文件尚未取得可用下载地址。<br>${esc(DEAD_NOTE)}</div>`;
   } else if (PV_IMG.test(ext)) {
-    const img = document.createElement('img'); img.src = url; img.alt = name; body.appendChild(img);
+    if (pvExternalBlocked(url)) {
+      pvFallback(body, name, url, '该图片需在下载后查看', '附件服务器不允许页面内嵌，请下载后查看原件。');
+    } else {
+      const img = document.createElement('img'); img.src = url; img.alt = name;
+      img.addEventListener('error', () => { if (token === PV_TOKEN) pvFallback(body, name, url, '图片加载失败', '请下载后查看原件。'); });
+      body.appendChild(img);
+    }
   } else if (ext === 'pdf' || /\/pdf$/i.test(String(o.type || ''))) {
-    const f = document.createElement('iframe'); f.className = 'pv-frame'; f.src = url; f.title = name; body.appendChild(f);
+    renderPdfPreview(url, name, body, token);
   } else if (PV_TXT.test(ext)) {
-    const f = document.createElement('iframe'); f.className = 'pv-frame'; f.src = url; f.title = name; body.appendChild(f);
+    renderTextPreview(url, name, body, token);
   } else {
     body.innerHTML = `<div class="pv-note"><span class="ico">📄</span><b>${esc(name)}</b><br>格式为 <span class="ext">${esc(ext || '未知')}</span>，浏览器无法直接页内预览。<br>请先核对文件名与大小，确认后点右下角「下载文件」查看原件。</div>`;
   }
@@ -867,6 +1007,7 @@ function openPreview(o) {
 }
 function closePreview() {
   const box = $('#pvBox'); if (!box) return;
+  PV_TOKEN++;
   box.classList.remove('on'); $('#pvMask').classList.remove('on'); $('#pvBody').innerHTML = '';
 }
 document.addEventListener('click', async (e) => {
