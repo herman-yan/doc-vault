@@ -851,10 +851,20 @@ function pvExt(o) {
   const t = String((o && o.type) || '').split('/').pop();
   return /^[A-Za-z0-9]{1,5}$/.test(t) ? t.toLowerCase() : '';
 }
+// 外链附件在站点有一份同源副本（attachments/<fileId>），优先用它做页内预览：
+// 同源可跨 pdf.js 读取、无需下载、不受 Release CORS 与强制下载限制。
+// 取不到 fileId 时返回空串，预览逻辑自动回退到原外链提示，不影响下载链路。
+function pvLocalUrl(a) {
+  const url = String((a && a.url) || '');
+  if (!/github\.com\/.+\/releases\/download\/|release-assets\.githubusercontent\.com|objects\.githubusercontent\.com/i.test(url)) return '';
+  const m = /\/form-([^/?]+)(?:\?|$)/.exec(url);
+  if (!m) return '';
+  return 'attachments/' + m[1];
+}
 function pvBtn(a, cls, ctx) {
   const name = esc(a.fileName || '附件');
   const attrs = STATIC
-    ? `data-pv-url="${esc(a.url || '')}"`
+    ? `data-pv-url="${esc(a.url || '')}" data-pv-local="${esc(pvLocalUrl(a))}"`
     : `data-pv-id="${esc(a.fileId || '')}" data-pv-inst="${esc((ctx && ctx.inst) || '')}" data-pv-flow="${ctx && ctx.flow ? '1' : ''}"`;
   return `<button class="${cls}" type="button" ${attrs} data-pv-name="${name}" data-pv-type="${esc(a.fileType || '')}" data-pv-size="${Number(a.fileSize) || 0}" title="预览 ${name}">👁 预览</button>`;
 }
@@ -892,7 +902,7 @@ async function pvFetchBuffer(url) {
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return await r.arrayBuffer();
 }
-async function renderPdfPreview(url, name, body, token) {
+async function renderPdfPreview(url, name, body, token, originalUrl) {
   if (pvExternalBlocked(url)) {
     pvFallback(body, name, url, '该 PDF 需在下载后查看',
       '附件存放在 GitHub Release 服务器，浏览器禁止页面内嵌且不允许跨站读取。请点「下载后查看」保存原件。');
@@ -908,7 +918,14 @@ async function renderPdfPreview(url, name, body, token) {
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
     buf = await pvFetchBuffer(url);
   } catch (err) {
-    if (token === PV_TOKEN) pvFallback(body, name, url, '无法在页面内读取该 PDF', '下载地址不允许跨站读取：' + (err && err.message ? err.message : String(err)));
+    if (token !== PV_TOKEN) return;
+    // 同源副本读取失败：回退到原外链提示，仍可下载，不让用户看到空白或技术错误
+    if (originalUrl && pvExternalBlocked(originalUrl)) {
+      pvFallback(body, name, originalUrl, '该 PDF 需在下载后查看',
+        '同源预览副本暂不可用，附件原件存放在 GitHub Release 服务器。请点「下载后查看」保存原件。');
+    } else {
+      pvFallback(body, name, url, '无法在页面内读取该 PDF', '下载地址不允许跨站读取：' + (err && err.message ? err.message : String(err)));
+    }
     return;
   }
   if (token !== PV_TOKEN) return;
@@ -959,7 +976,7 @@ async function renderPdfPreview(url, name, body, token) {
   zoomIn.addEventListener('click', () => { zoom = Math.min(2.5, Math.round((zoom + 0.2) * 10) / 10); draw(); });
   draw();
 }
-async function renderTextPreview(url, name, body, token) {
+async function renderTextPreview(url, name, body, token, originalUrl) {
   if (pvExternalBlocked(url)) {
     pvFallback(body, name, url, '该文本需在下载后查看', '附件服务器不允许页面内读取，请下载后查看原件。');
     return;
@@ -973,12 +990,19 @@ async function renderTextPreview(url, name, body, token) {
     body.innerHTML = '';
     const pre = el('pre', 'pv-text'); pre.textContent = txt; body.appendChild(pre);
   } catch (err) {
-    if (token === PV_TOKEN) pvFallback(body, name, url, '无法在页面内读取该文本', err && err.message ? err.message : String(err));
+    if (token !== PV_TOKEN) return;
+    if (originalUrl && pvExternalBlocked(originalUrl)) {
+      pvFallback(body, name, originalUrl, '该文本需在下载后查看', '同源预览副本暂不可用，请下载后查看原件。');
+    } else {
+      pvFallback(body, name, url, '无法在页面内读取该文本', err && err.message ? err.message : String(err));
+    }
   }
 }
 function openPreview(o) {
   const box = $('#pvBox'); if (!box) return;
   const url = String(o.url || ''), name = String(o.name || '附件'), ext = pvExt(o);
+  // 同源预览副本：外链附件在本地有一份 attachments/<fileId>，用它替代跨站读取
+  const local = String(o.local || '');
   $('#pvName').textContent = name;
   $('#pvMeta').textContent = [ext ? ext.toUpperCase() + ' 文件' : '文件', fmtSize(o.size), '预览模式'].join(' · ');
   const dl = $('#pvDl');
@@ -989,17 +1013,22 @@ function openPreview(o) {
   if (!url || url === '#') {
     body.innerHTML = `<div class="pv-note"><span class="ico">🔒</span><b>暂时无法预览</b><br>该文件尚未取得可用下载地址。<br>${esc(DEAD_NOTE)}</div>`;
   } else if (PV_IMG.test(ext)) {
-    if (pvExternalBlocked(url)) {
+    const imgUrl = local || url;
+    if (pvExternalBlocked(imgUrl)) {
       pvFallback(body, name, url, '该图片需在下载后查看', '附件服务器不允许页面内嵌，请下载后查看原件。');
     } else {
-      const img = document.createElement('img'); img.src = url; img.alt = name;
-      img.addEventListener('error', () => { if (token === PV_TOKEN) pvFallback(body, name, url, '图片加载失败', '请下载后查看原件。'); });
+      const img = document.createElement('img'); img.src = imgUrl; img.alt = name;
+      img.addEventListener('error', () => {
+        if (token !== PV_TOKEN) return;
+        if (local && pvExternalBlocked(url)) pvFallback(body, name, url, '该图片需在下载后查看', '同源预览副本暂不可用，请下载后查看原件。');
+        else pvFallback(body, name, url, '图片加载失败', '请下载后查看原件。');
+      });
       body.appendChild(img);
     }
   } else if (ext === 'pdf' || /\/pdf$/i.test(String(o.type || ''))) {
-    renderPdfPreview(url, name, body, token);
+    renderPdfPreview(local || url, name, body, token, url);
   } else if (PV_TXT.test(ext)) {
-    renderTextPreview(url, name, body, token);
+    renderTextPreview(local || url, name, body, token, url);
   } else {
     body.innerHTML = `<div class="pv-note"><span class="ico">📄</span><b>${esc(name)}</b><br>格式为 <span class="ext">${esc(ext || '未知')}</span>，浏览器无法直接页内预览。<br>请先核对文件名与大小，确认后点右下角「下载文件」查看原件。</div>`;
   }
@@ -1017,7 +1046,7 @@ document.addEventListener('click', async (e) => {
   if (!b) return;
   if (b.id === 'pvClose' || b.id === 'pvClose2' || b.id === 'pvMask') { closePreview(); return; }
   if (b.hasAttribute('data-pv-url')) {
-    openPreview({ url: b.dataset.pvUrl, name: b.dataset.pvName, type: b.dataset.pvType, size: Number(b.dataset.pvSize) || 0 });
+    openPreview({ url: b.dataset.pvUrl, local: b.dataset.pvLocal || '', name: b.dataset.pvName, type: b.dataset.pvType, size: Number(b.dataset.pvSize) || 0 });
     return;
   }
   // 后端模式：按 fileId 现取下载地址后再预览
@@ -1027,7 +1056,7 @@ document.addEventListener('click', async (e) => {
     const r = await api(q);
     const u = r && (r.url || r.downloadUrl);
     if (!u) { toast('预览失败：未取得可用下载地址'); return; }
-    openPreview({ url: u, name: b.dataset.pvName, type: b.dataset.pvType, size: Number(b.dataset.pvSize) || 0 });
+    openPreview({ url: u, local: pvLocalUrl({ url: u }), name: b.dataset.pvName, type: b.dataset.pvType, size: Number(b.dataset.pvSize) || 0 });
   } catch (err) { toast('预览失败：' + (err && err.message ? err.message : String(err))); }
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePreview(); });
