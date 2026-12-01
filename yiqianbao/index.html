@@ -425,6 +425,32 @@ td.nowrap .mini+.mini{margin-left:5px}
   transition:opacity var(--t-base) var(--ease-out),transform var(--t-base) var(--ease-out);
 }
 .toast.on{opacity:1;transform:translateX(-50%)}
+
+/* ---------- 附件预览：下载前先看（图片 / PDF 页内预览，其他格式先看信息） ---------- */
+.pv-mask{position:fixed;inset:0;background:var(--overlay);backdrop-filter:blur(3px);z-index:60;opacity:0;pointer-events:none;transition:opacity var(--t-base) var(--ease-out)}
+.pv-mask.on{opacity:1;pointer-events:auto}
+.pv-box{
+  position:fixed;z-index:61;left:50%;top:50%;transform:translate(-50%,-48%) scale(.98);
+  width:min(920px,94vw);height:min(78vh,760px);background:var(--bg);border:1px solid var(--line2);
+  border-radius:var(--r);box-shadow:var(--shadow-3);display:none;flex-direction:column;overflow:hidden;
+  transition:opacity var(--t-base) var(--ease-out),transform var(--t-base) var(--ease-out);
+}
+.pv-box.on{display:flex;opacity:1;transform:translate(-50%,-50%) scale(1)}
+.pv-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:14px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
+.pv-head h3{font-size:var(--fs-md);font-weight:600;line-height:1.45;word-break:break-word;max-width:calc(100% - 40px)}
+.pv-head .m{font-size:var(--fs-xs);color:var(--fg3);margin-top:4px;display:flex;gap:10px;flex-wrap:wrap}
+.pv-body{flex:1;min-height:0;background:var(--panel2);display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto}
+.pv-body img{max-width:100%;max-height:100%;object-fit:contain;background:var(--panel);border:1px solid var(--line)}
+.pv-frame{width:100%;height:100%;border:1px solid var(--line);border-radius:var(--r-xs);background:#fff}
+.pv-note{max-width:560px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:24px;text-align:center;font-size:var(--fs-base);color:var(--fg2);line-height:1.8}
+.pv-note .ico{font-size:28px;display:block;margin-bottom:10px}
+.pv-note b{color:var(--fg);font-weight:600}
+.pv-note .ext{font-family:var(--font-num);color:var(--accent)}
+.pv-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-top:1px solid var(--line);background:var(--panel)}
+.pv-foot .tip{font-size:var(--fs-xs);color:var(--fg3)}
+.pv-foot .acts{display:flex;gap:9px}
+@media(max-width:640px){.pv-box{height:86vh;width:96vw}.pv-foot{flex-direction:column;align-items:stretch}.pv-foot .acts{justify-content:flex-end}}
+
 .syncing{display:flex;align-items:center;gap:8px;font-size:var(--fs-sm);color:var(--warn)}
 .spin{width:12px;height:12px;border:2px solid var(--line2);border-top-color:var(--warn);border-radius:50%;animation:sp .7s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
@@ -768,6 +794,23 @@ body.locked .wrap{display:none}
 </aside>
 <div class="toast" id="toast"></div>
 
+<!-- 附件预览层：下载前先在页面内查看，关闭后停止加载 PDF/图片 -->
+<div class="pv-mask" id="pvMask"></div>
+<section class="pv-box" id="pvBox" role="dialog" aria-modal="true" aria-label="附件预览">
+  <div class="pv-head">
+    <div><h3 id="pvName">—</h3><div class="m" id="pvMeta"></div></div>
+    <button class="x" id="pvClose" type="button" aria-label="关闭预览">✕</button>
+  </div>
+  <div class="pv-body" id="pvBody"></div>
+  <div class="pv-foot">
+    <span class="tip">预览仅用于确认文件内容，确认后再下载保存。</span>
+    <span class="acts">
+      <button class="btn" id="pvClose2" type="button">关闭</button>
+      <a class="btn p" id="pvDl" href="#" download>下载文件</a>
+    </span>
+  </div>
+</section>
+
 <script src="data.js"></script>
 <script>
 'use strict';
@@ -780,6 +823,73 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&':
 const fmtN = (n) => (n == null ? '—' : Number(n).toLocaleString('zh-CN'));
 const fmtSize = (b) => b == null ? '—' : b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(1) + ' MB';
 const fmtDate = (ms) => ms ? new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ') : '—';
+
+/* ---------------- 附件预览（下载前先看） ----------------
+   图片 / PDF / 纯文本在页内预览；Office 等格式先看文件名、类型、大小，
+   确认后再下载。失效附件不提供预览按钮，口径与下载链路一致。 */
+const PV_IMG = /^(png|jpe?g|gif|webp|bmp|svg)$/i;
+const PV_TXT = /^(txt|csv|json|xml|md|log)$/i;
+function pvExt(o) {
+  const n = String((o && (o.name || o.fileName)) || '');
+  const m = /\.([A-Za-z0-9]{1,5})$/.exec(n);
+  if (m) return m[1].toLowerCase();
+  const t = String((o && o.type) || '').split('/').pop();
+  return /^[A-Za-z0-9]{1,5}$/.test(t) ? t.toLowerCase() : '';
+}
+function pvBtn(a, cls, ctx) {
+  const name = esc(a.fileName || '附件');
+  const attrs = STATIC
+    ? `data-pv-url="${esc(a.url || '')}"`
+    : `data-pv-id="${esc(a.fileId || '')}" data-pv-inst="${esc((ctx && ctx.inst) || '')}" data-pv-flow="${ctx && ctx.flow ? '1' : ''}"`;
+  return `<button class="${cls}" type="button" ${attrs} data-pv-name="${name}" data-pv-type="${esc(a.fileType || '')}" data-pv-size="${Number(a.fileSize) || 0}" title="预览 ${name}">👁 预览</button>`;
+}
+function openPreview(o) {
+  const box = $('#pvBox'); if (!box) return;
+  const url = String(o.url || ''), name = String(o.name || '附件'), ext = pvExt(o);
+  $('#pvName').textContent = name;
+  $('#pvMeta').textContent = [ext ? ext.toUpperCase() + ' 文件' : '文件', fmtSize(o.size), '预览模式'].join(' · ');
+  const dl = $('#pvDl');
+  if (url && url !== '#') { dl.href = url; dl.setAttribute('download', name); dl.style.display = ''; }
+  else { dl.href = '#'; dl.style.display = 'none'; }
+  const body = $('#pvBody'); body.innerHTML = '';
+  if (!url || url === '#') {
+    body.innerHTML = `<div class="pv-note"><span class="ico">🔒</span><b>暂时无法预览</b><br>该文件尚未取得可用下载地址。<br>${esc(DEAD_NOTE)}</div>`;
+  } else if (PV_IMG.test(ext)) {
+    const img = document.createElement('img'); img.src = url; img.alt = name; body.appendChild(img);
+  } else if (ext === 'pdf' || /\/pdf$/i.test(String(o.type || ''))) {
+    const f = document.createElement('iframe'); f.className = 'pv-frame'; f.src = url; f.title = name; body.appendChild(f);
+  } else if (PV_TXT.test(ext)) {
+    const f = document.createElement('iframe'); f.className = 'pv-frame'; f.src = url; f.title = name; body.appendChild(f);
+  } else {
+    body.innerHTML = `<div class="pv-note"><span class="ico">📄</span><b>${esc(name)}</b><br>格式为 <span class="ext">${esc(ext || '未知')}</span>，浏览器无法直接页内预览。<br>请先核对文件名与大小，确认后点右下角「下载文件」查看原件。</div>`;
+  }
+  $('#pvMask').classList.add('on'); box.classList.add('on');
+}
+function closePreview() {
+  const box = $('#pvBox'); if (!box) return;
+  box.classList.remove('on'); $('#pvMask').classList.remove('on'); $('#pvBody').innerHTML = '';
+}
+document.addEventListener('click', async (e) => {
+  const t = e.target;
+  if (!t || !t.closest) return;
+  const b = t.closest('#pvClose,#pvClose2,#pvMask,[data-pv-url],[data-pv-id]');
+  if (!b) return;
+  if (b.id === 'pvClose' || b.id === 'pvClose2' || b.id === 'pvMask') { closePreview(); return; }
+  if (b.hasAttribute('data-pv-url')) {
+    openPreview({ url: b.dataset.pvUrl, name: b.dataset.pvName, type: b.dataset.pvType, size: Number(b.dataset.pvSize) || 0 });
+    return;
+  }
+  // 后端模式：按 fileId 现取下载地址后再预览
+  try {
+    const q = '/api/attachment-url?instanceId=' + encodeURIComponent(b.dataset.pvInst || '')
+      + '&fileId=' + encodeURIComponent(b.dataset.pvId || '') + (b.dataset.pvFlow === '1' ? '&flow=1' : '');
+    const r = await api(q);
+    const u = r && (r.url || r.downloadUrl);
+    if (!u) { toast('预览失败：未取得可用下载地址'); return; }
+    openPreview({ url: u, name: b.dataset.pvName, type: b.dataset.pvType, size: Number(b.dataset.pvSize) || 0 });
+  } catch (err) { toast('预览失败：' + (err && err.message ? err.message : String(err))); }
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePreview(); });
 
 let STATE = { view: 'dash', page: 1, size: 25, q: {}, range: '90', rows: [] };
 
@@ -1794,7 +1904,7 @@ async function openParty(i) {
               <span class="fname" title="${esc(f.fileName)}">${esc(f.fileName)}</span>
               ${f.kind === 'flow' ? '<span class="tag run" title="审批人在审批过程中补充上传的材料">流转</span>' : ''}
               <span class="fsz">${fmtSize(f.fileSize)}</span>
-              ${STATIC ? (f.url ? `<a class="mini" href="${esc(f.url)}" download="${esc(f.fileName || 'file')}">下载</a>` : `<button class="mini" disabled title="${esc(DEAD_TIP)}">已失效</button>`) : `<button class="mini" data-att="${esc(f.fileId)}" data-inst="${esc(doc.id)}">下载</button>`}
+              ${STATIC ? (f.url ? `${pvBtn(f, 'mini')}<a class="mini" href="${esc(f.url)}" download="${esc(f.fileName || 'file')}">下载</a>` : `<button class="mini" disabled title="${esc(DEAD_TIP)}">已失效</button>`) : `${pvBtn(f, 'mini', { inst: doc.id })}<button class="mini" data-att="${esc(f.fileId)}" data-inst="${esc(doc.id)}">下载</button>`}
               ${STATIC && !f.url ? deadNoteHtml('pfnote') : ''}
             </div>`).join('') + '</div>'
         : '<div class="pfile"><div class="pfl none">该单据未上传附件</div></div>';
@@ -1926,7 +2036,7 @@ async function openDetail(id) {
         <div class="info"><div class="fn" title="${esc(a.fileName)}">${esc(a.fileName)}</div>
           <div class="fs">${fmtSize(a.fileSize)}</div>
           ${STATIC && !a.url ? deadNoteHtml('fnote') : ''}</div>
-        ${STATIC ? (a.url ? `<a class="btn" href="${esc(a.url)}" download="${esc(a.fileName || ('file.' + (a.fileType || 'bin')))}">下载</a>` : `<button class="btn" disabled title="${esc(DEAD_TIP)}">已失效</button>`) : `<button class="btn" data-att="${i}">下载</button>`}
+        ${STATIC ? (a.url ? `${pvBtn(a, 'btn')}<a class="btn" href="${esc(a.url)}" download="${esc(a.fileName || ('file.' + (a.fileType || 'bin')))}">下载</a>` : `<button class="btn" disabled title="${esc(DEAD_TIP)}">已失效</button>`) : `${pvBtn(a, 'btn', { inst: d.id })}<button class="btn" data-att="${i}">下载</button>`}
       </div>`).join('') || '<div class="empty" style="padding:22px">该单据未上传用印文件附件</div>';
 
     // 审批流转中上传的附件（审批人通过审批动作/评论补充的材料）
@@ -1936,7 +2046,7 @@ async function openDetail(id) {
         <div class="info"><div class="fn" title="${esc(a.fileName)}">${esc(a.fileName)}</div>
           <div class="fs">${fmtSize(a.fileSize)}${a.by ? ' · 由 ' + esc(a.by) + ' 上传' : ''}${a.at ? ' · ' + fmtDate(a.at) : ''}${a.opName ? ' · ' + esc(a.opName) : ''}</div>
           ${STATIC && !a.url ? deadNoteHtml('fnote') : ''}</div>
-        ${STATIC ? (a.url ? `<a class="btn" href="${esc(a.url)}" download="${esc(a.fileName || ('file.' + (a.fileType || 'bin')))}">下载</a>` : `<button class="btn" disabled title="${esc(DEAD_TIP)}">已失效</button>`) : `<button class="btn" data-flowatt="${i}">下载</button>`}
+        ${STATIC ? (a.url ? `${pvBtn(a, 'btn')}<a class="btn" href="${esc(a.url)}" download="${esc(a.fileName || ('file.' + (a.fileType || 'bin')))}">下载</a>` : `<button class="btn" disabled title="${esc(DEAD_TIP)}">已失效</button>`) : `${pvBtn(a, 'btn', { inst: d.id, flow: true })}<button class="btn" data-flowatt="${i}">下载</button>`}
       </div>`).join('');
 
     // fileId → 下载地址（静态模式取快照里的 url；后端模式返回空，走接口现取）
@@ -1960,10 +2070,11 @@ async function openDetail(id) {
         const m = urlOf(f.fileId);
         const label = esc(f.fileName || '附件');
         const meta = f.fileSize ? `<span class="fsz">${fmtSize(f.fileSize)}</span>` : '';
+        const pv = { fileName: f.fileName, fileType: f.fileType, fileSize: f.fileSize, fileId: f.fileId, url: m };
         return STATIC
-          ? (m ? `<a class="tlfile" href="${esc(m)}" download="${esc(f.fileName || 'file')}" title="下载 ${label}">📎 ${label}${meta}</a>`
+          ? (m ? `${pvBtn(pv, 'tlfile')}<a class="tlfile" href="${esc(m)}" download="${esc(f.fileName || 'file')}" title="下载 ${label}">📎 ${label}${meta}</a>`
                : `<span class="tlfile dead" title="${esc(DEAD_TIP)}">📎 ${label}${meta}<em>⚠ ${DEAD_NOTE}</em></span>`)
-          : `<button class="tlfile" data-flowatt-id="${esc(f.fileId)}" title="下载 ${label}">📎 ${label}${meta}</button>`;
+          : `${pvBtn(pv, 'tlfile', { inst: d.id, flow: true })}<button class="tlfile" data-flowatt-id="${esc(f.fileId)}" title="下载 ${label}">📎 ${label}${meta}</button>`;
       }).join('')}</div>` : '';
       const rm = o.remark ? `<div class="t3">${esc(o.remark)}</div>` : '';
       return `<div class="it ${cls}">
