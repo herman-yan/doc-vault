@@ -854,12 +854,17 @@ function pvExt(o) {
 // 外链附件在站点有一份同源副本（attachments/<fileId>），优先用它做页内预览：
 // 同源可跨 pdf.js 读取、无需下载、不受 Release CORS 与强制下载限制。
 // 取不到 fileId 时返回空串，预览逻辑自动回退到原外链提示，不影响下载链路。
+const PV_ASSET_BASE = 'https://herman-yan.github.io/seal-preview-assets/';
 function pvLocalUrl(a) {
   const url = String((a && a.url) || '');
-  if (!/github\.com\/.+\/releases\/download\/|release-assets\.githubusercontent\.com|objects\.githubusercontent\.com/i.test(url)) return '';
+  if (!/github\.com\/.+\/releases\/download\/|release-assets\.githubusercontent\.com|objects\.githubusercontent\.com/i.test(url)) {
+    // 站点同源副本（旧附件）仍优先使用
+    const rel = /\/attachments\/([^"?]+)$/.exec(url);
+    return rel ? rel[0] : '';
+  }
   const m = /\/form-([^/?]+)(?:\?|$)/.exec(url);
-  if (!m) return '';
-  return 'attachments/' + m[1];
+  if (!m || !/\.pdf$/i.test(m[1])) return '';
+  return PV_ASSET_BASE + m[1];
 }
 function pvBtn(a, cls, ctx) {
   const name = esc(a.fileName || '附件');
