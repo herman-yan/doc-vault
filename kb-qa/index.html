@@ -235,6 +235,11 @@
     .qa-ex-label { font-size:12px; color:var(--text-muted); align-self:center; }
     .qa-ex { font-size:12px; padding:6px 14px; background:var(--glass-bg); border:1px solid var(--glass-border); border-radius:20px; color:var(--text-secondary); cursor:pointer; transition:all .25s; }
     .qa-ex:hover { color:#4facfe; border-color:rgba(79,172,254,.4); background:rgba(79,172,254,.1); }
+    .qa-mode-switch { margin-top:14px; display:flex; flex-wrap:wrap; align-items:center; gap:8px; justify-content:center; }
+    .qa-mode-label { font-size:12px; color:var(--text-muted); }
+    .qa-mode-opt { font-size:12px; padding:6px 14px; background:var(--glass-bg); border:1px solid var(--glass-border); border-radius:20px; color:var(--text-secondary); cursor:pointer; transition:all .25s; user-select:none; }
+    .qa-mode-opt:hover { color:#43e97b; border-color:rgba(67,233,123,.4); }
+    .qa-mode-opt.active { color:#0b1a10; background:linear-gradient(135deg,#43e97b,#38f9d7); border-color:transparent; font-weight:600; }
     .qa-mode-hint { margin-top:16px; font-size:12px; color:var(--text-muted); position:relative; }
 
     /* ========== 答案展示 ========== */
@@ -382,7 +387,7 @@
     <section class="qa-section">
         <div class="qa-hero">
             <div class="qa-hero-title">向知识库提问，秒获答案</div>
-            <div class="qa-hero-sub">自主查询 · 内部文件可随时上传扩充 · 智能检索 / AI 生成 双模式</div>
+            <div class="qa-hero-sub">自主查询 · 内部文件可随时上传扩充 · 智能检索 / AI 生成 / 宁家本地模型 三模式</div>
             <div class="qa-box">
                 <span class="qa-icon">💬</span>
                 <input type="text" id="qaInput" placeholder="例如：这份资料里的关键要求是什么？" onkeydown="if(event.key==='Enter')askQuestion()">
@@ -393,6 +398,12 @@
                 <span class="qa-ex" onclick="fillExample(this)">这份文件里的核心要点有哪些？</span>
                 <span class="qa-ex" onclick="fillExample(this)">帮我总结上传资料的关键要求</span>
                 <span class="qa-ex" onclick="fillExample(this)">某条业务的标准流程是什么？</span>
+            </div>
+            <div class="qa-mode-switch" id="qaModeSwitch">
+                <span class="qa-mode-label">答案引擎：</span>
+                <span class="qa-mode-opt active" data-engine="retrieve" onclick="setAnswerEngine('retrieve',this)">🔍 智能检索</span>
+                <span class="qa-mode-opt" data-engine="local" onclick="setAnswerEngine('local',this)">🧠 宁家模型</span>
+                <span class="qa-mode-opt" data-engine="ai" onclick="setAnswerEngine('ai',this)">🤖 AI 生成</span>
             </div>
             <div class="qa-mode-hint" id="qaModeHint">当前模式：智能检索（仅检索你上传的文件）</div>
         </div>
@@ -813,16 +824,41 @@ function snippetWithHit(content, hitTokens, len){
 }
 
 // ========== 问答入口 ==========
+let answerEngine = 'retrieve';   // retrieve | local | ai
+
+function setAnswerEngine(engine, el){
+    answerEngine = engine;
+    document.querySelectorAll('.qa-mode-opt').forEach(o=>o.classList.toggle('active', o.dataset.engine===engine));
+    updateModeHint();
+}
+
+async function askWithLocalModel(q, box){
+    if(!window.NingjiaEngine){ box.innerHTML = '<div class="answer-tip warn">⚠️ 本地模型未加载成功，请刷新页面重试。</div>'; return; }
+    box.innerHTML = '<div class="answer-loading"><span class="dot"></span><span class="dot"></span><span class="dot"></span> 正在准备宁家本地模型…</div>';
+    try {
+        const ans = await window.NingjiaEngine.ask(q, {
+            onProgress: (msg)=>{ box.innerHTML = '<div class="answer-loading"><span class="dot"></span><span class="dot"></span><span class="dot"></span> '+escapeHtml(msg)+'</div>'; }
+        });
+        if(!ans){ box.innerHTML = '<div class="answer-tip warn">模型未返回内容，请换个说法试试。</div>'; return; }
+        box.innerHTML = '<div class="answer-card ai"><div class="answer-head"><span class="answer-badge ai">🧠</span><span>宁家本地模型回答</span></div>'
+            + '<div class="answer-body"><p style="margin:0;line-height:1.8">'+escapeHtml(ans)+'</p></div>'
+            + '<div class="answer-foot">模型在本机浏览器内运行，问题不会上传 · 涉及金额、比例、责任人请回原文核对</div></div>';
+    } catch(err){
+        box.innerHTML = '<div class="answer-tip warn">⚠️ 本地模型加载失败：'+escapeHtml(String(err&&err.message||err))+'。可切换到「智能检索」继续查询。</div>';
+    }
+}
+
 async function askQuestion(){
     const input = document.getElementById('qaInput');
     const q = (input && input.value || '').trim();
     const box = document.getElementById('answerBox');
     if(!box) return;
     if(!q){ box.innerHTML = '<div class="answer-tip">请输入你想查询的问题 👆</div>'; return; }
-    box.innerHTML = '<div class="answer-loading"><span class="dot"></span><span class="dot"></span><span class="dot"></span> 正在检索知识库…</div>';
     updateModeHint();
+    if(answerEngine==='local'){ await askWithLocalModel(q, box); return; }
+    box.innerHTML = '<div class="answer-loading"><span class="dot"></span><span class="dot"></span><span class="dot"></span> 正在检索知识库…</div>';
     const hits = searchEntries(q, 5);
-    if(isLLMEnabled() && hits.length){
+    if(answerEngine==='ai' && isLLMEnabled() && hits.length){
         try { await askWithLLM(q, hits, box); return; }
         catch(err){ box.innerHTML += '<div class="answer-tip warn">⚠️ 大模型调用失败，已回退本地检索结果。</div>'; }
     }
@@ -910,9 +946,15 @@ async function askWithLLM(q, hits, box){
 function updateModeHint(){
     const h = document.getElementById('qaModeHint');
     if(!h) return;
-    h.innerHTML = isLLMEnabled()
-        ? '当前模式：<b style="color:#43e97b">AI 大模型生成</b>（已填入 API Key）'
-        : '当前模式：<b style="color:#4facfe">智能检索</b>（仅检索你上传的文件）';
+    if(answerEngine==='local'){
+        h.innerHTML = '当前模式：<b style="color:#43e97b">宁家本地模型</b>（模型在浏览器内运行，首次需下载约 132MB，问题不上传）';
+    } else if(answerEngine==='ai'){
+        h.innerHTML = isLLMEnabled()
+            ? '当前模式：<b style="color:#43e97b">AI 大模型生成</b>（已填入 API Key）'
+            : '当前模式：<b style="color:#4facfe">智能检索</b>（AI 引擎未配置密钥，已回退）';
+    } else {
+        h.innerHTML = '当前模式：<b style="color:#4facfe">智能检索</b>（仅检索你上传的文件）';
+    }
 }
 
 // ========== 文件上传解析 ==========
@@ -1543,5 +1585,8 @@ if(drop){
     drop.addEventListener('drop', e=>{ if(e.dataTransfer && e.dataTransfer.files) handleUploadFiles(e.dataTransfer.files); });
 }
 </script>
+<!-- 宁家本地模型引擎（浏览器内运行，仅切换到「宁家模型」时才下载模型） -->
+<script src="./ningjia-tokenizer.js"></script>
+<script src="./ningjia-engine.js"></script>
 </body>
 </html>
