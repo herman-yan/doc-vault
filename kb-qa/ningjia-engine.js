@@ -16,18 +16,21 @@
     const resp = await fetch(url);
     if (!resp.ok) throw new Error('下载失败: ' + url + ' (' + resp.status + ')');
     const total = Number(resp.headers.get('Content-Length') || 0);
-    if (!resp.body || !total) return new Uint8Array(await resp.arrayBuffer());
+    if (!resp.body) return new Uint8Array(await resp.arrayBuffer());
     const reader = resp.body.getReader();
-    const out = new Uint8Array(total);
-    let off = 0;
+    const chunks = [];
+    let received = 0;
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      out.set(value, off);
-      off += value.length;
-      if (onProgress) onProgress(off, total);
+      chunks.push(value);
+      received += value.length;
+      if (onProgress) onProgress(received, total || received);
     }
-    return out.subarray(0, off);
+    const out = new Uint8Array(received);
+    let off = 0;
+    for (const chunk of chunks) { out.set(chunk, off); off += chunk.length; }
+    return out;
   }
 
   async function load(onProgress) {
