@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-build="20261202c">
+<html lang="zh-CN" data-build="20261202d">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -843,8 +843,85 @@ function setAnswerEngine(engine, el){
     updateModeHint();
 }
 
+// ========== 宁家模型 · 原文核对（模型回答自动附上资料原文，空泛回答有兜底） ==========
+const NJ_CORPUS_URL = './ningjia-corpus.js?v=20261202d';
+let njCorpusPromise = null;
+function ensureCorpus(){
+    if (window.NINGJIA_CORPUS) return Promise.resolve(true);
+    if (!njCorpusPromise) {
+        njCorpusPromise = new Promise((resolve, reject)=>{
+            const s = document.createElement('script');
+            s.src = NJ_CORPUS_URL;
+            s.onload = ()=>resolve(true);
+            s.onerror = ()=>{ njCorpusPromise = null; reject(new Error('原文速查加载失败')); };
+            document.head.appendChild(s);
+        });
+    }
+    return njCorpusPromise;
+}
+// 在训练模型所用的同一批宁家资料原文里检索（纯本地，不上传）
+const NJ_QUERY_STOP = new Set(['怎么','怎样','什么','如何','哪些','是否','多少','为什么','可以','一下','时候','哪些','讲讲','介绍']);
+function searchCorpus(q, topN){
+    topN = topN || 3;
+    const list = window.NINGJIA_CORPUS;
+    if (!list || !list.length) return [];
+    const qTokens = tokenize(q).filter(t => !NJ_QUERY_STOP.has(t));
+    if (!qTokens.length) return [];
+    const scored = [];
+    for (let i = 0; i < list.length; i++) {
+        const it = list[i];
+        const t = (it.t || '').toLowerCase();
+        const a = (it.a || '').toLowerCase();
+        let score = 0; const hit = new Set();
+        for (let k = 0; k < qTokens.length; k++) {
+            const tok = qTokens[k];
+            if (a.indexOf(tok) >= 0) { score += 3; hit.add(tok); }
+            else if (t.indexOf(tok) >= 0) { score += 2; hit.add(tok); }
+        }
+        if (hit.size >= 1) scored.push({ it, score, hitTokens: [...hit] });
+    }
+    scored.sort((x, y) => y.score - x.score);
+    return scored.slice(0, topN);
+}
+// 拼出「资料原文核对」区块：内置资料原文 + 你上传的文件命中
+function renderLocalEvidence(q){
+    const cHits = searchCorpus(q, 3);
+    const eHits = searchEntries(q, 2);
+    const total = (window.NINGJIA_CORPUS ? window.NINGJIA_CORPUS.length : 0);
+    if (!cHits.length && !eHits.length) {
+        return '<div class="answer-card synth" style="margin-top:12px"><div class="answer-head"><span class="answer-badge">📎</span><span>资料原文核对</span></div><div class="answer-body">'
+            + '<div class="answer-tip">资料里没有直接命中「'+escapeHtml(q)+'」的原文；模型回答仅供参考，建议换个关键词再问，或把相关制度文件上传到本页知识库。</div></div></div>';
+    }
+    let html = '<div class="answer-card synth" style="margin-top:12px"><div class="answer-head"><span class="answer-badge ok">📎</span><span>资料原文核对（以原文为准）</span></div><div class="answer-body">';
+    html += '<div class="ans-summary-lead">模型遇到没学过的问题会退回套话；请以下方<b>资料原文</b>为准：</div>';
+    html += '<div class="ans-refs" style="margin-top:10px">';
+    cHits.forEach(h=>{
+        const it = h.it;
+        html += '<div class="answer-item ref-item">'
+            + '<div class="answer-item-head"><span class="ans-cat" style="background:rgba(67,233,123,.15);color:#43e97b">📄 原文</span>'
+            + '<span class="ans-title">'+escapeHtml(it.t)+'</span></div>'
+            + '<div class="ans-snippet">'+highlightTokens(it.a, h.hitTokens)+'</div>'
+            + '</div>';
+    });
+    eHits.forEach(h=>{
+        const e = h.entry;
+        const snip = snippetWithHit(e.plain||e.content||e.introduction, h.hitTokens, 240);
+        html += '<div class="answer-item ref-item">'
+            + '<div class="answer-item-head" onclick="openDetail(\''+e.id+'\')"><span class="ans-cat">📂 上传</span>'
+            + '<span class="ans-title">'+escapeHtml(e.title)+'</span></div>'
+            + '<div class="ans-snippet">'+highlightTokens(snip, h.hitTokens)+'</div>'
+            + '</div>';
+    });
+    html += '</div>';
+    html += '<div class="ans-summary-note">※ 原文摘自训练该模型的宁家服务资料（共 '+total+' 条）；「📂 上传」条目来自你上传到本页的文件，点击标题可看全文。</div>';
+    html += '</div></div>';
+    return html;
+}
+
 async function askWithLocalModel(q, box){
     if(!window.NingjiaEngine){ box.innerHTML = '<div class="answer-tip warn">⚠️ 本地模型未加载成功，请刷新页面重试。</div>'; return; }
+    // 原文速查（小文件，约 1MB，与模型并行加载，回答时已就绪）
+    const corpusP = ensureCorpus().catch(()=>null);
     // 答案区在首屏下方，点击后先把它带到眼前，避免「点了没反应」的错觉
     try { box.scrollIntoView({behavior:'smooth', block:'center'}); } catch(e){}
     const dots = '<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
@@ -874,9 +951,11 @@ async function askWithLocalModel(q, box){
             }
         });
         if(!ans){ box.innerHTML = '<div class="answer-tip warn">模型未返回内容，请换个说法试试。</div>'; return; }
+        await corpusP;   // 等原文速查就绪（通常早已完成）
         box.innerHTML = '<div class="answer-card ai"><div class="answer-head"><span class="answer-badge ai">🧠</span><span>宁家本地模型回答</span></div>'
             + '<div class="answer-body"><p style="margin:0;line-height:1.8">'+escapeHtml(ans)+'</p></div>'
-            + '<div class="answer-foot">模型在本机浏览器内运行，问题不会上传 · 涉及金额、比例、责任人请回原文核对</div></div>';
+            + '<div class="answer-foot">模型在本机浏览器内运行，问题不会上传 · 回答下方已附资料原文，请以原文为准</div></div>'
+            + renderLocalEvidence(q);
     } catch(err){
         box.innerHTML = '<div class="answer-tip warn">⚠️ 宁家模型暂时没能回答：'+escapeHtml(String(err&&err.message||err))+'。请刷新页面后重试，或切换到「智能检索」继续查询。</div>';
     } finally { clearInterval(beat); }
@@ -951,7 +1030,7 @@ function renderRetrieveAnswer(q, hits, box){
             + '<span class="ans-title">'+escapeHtml(e.title)+'</span>'
             + (e.source==='user' ? '<span class="ans-user">我上传</span>' : '')
             + '</div>'
-            + '<div class="ans-snippet">'+highlightText(escapeHtml(snip), h.hitTokens.join(' '))+'</div>'
+            + '<div class="ans-snippet">'+highlightTokens(snip, h.hitTokens)+'</div>'
             + '<button class="ref-toggle" onclick="toggleRef(\''+e.id+'\', event)">📖 展开原文</button>'
             + '<div class="ref-full" id="reffull-'+e.id+'">'+full+'</div>'
             + '</div>';
@@ -985,7 +1064,7 @@ function updateModeHint(){
     const h = document.getElementById('qaModeHint');
     if(!h) return;
     if(answerEngine==='local'){
-        h.innerHTML = '当前模式：<b style="color:#43e97b">宁家本地模型</b>（模型在浏览器内运行，首次需下载约 132MB、约 1-3 分钟，期间请保持页面打开、不要重复点击；问题不上传）';
+        h.innerHTML = '当前模式：<b style="color:#43e97b">宁家本地模型</b>（模型在浏览器内运行，首次需下载约 132MB、约 1-3 分钟，期间请保持页面打开、不要重复点击；问题不上传。小模型没学过的问题会答成套话——回答下方会自动附上<b>资料原文</b>，请以原文为准）';
     } else if(answerEngine==='ai'){
         h.innerHTML = isLLMEnabled()
             ? '当前模式：<b style="color:#43e97b">AI 大模型生成</b>（已填入 API Key）'
@@ -1483,6 +1562,15 @@ function highlightText(text, query) {
     return escaped.replace(re, '<mark style="background:rgba(79,172,254,.3);color:#fff;padding:0 2px;border-radius:2px;">$1</mark>');
 }
 
+// 逐个关键词高亮（旧写法把多个词拼成一个长词，永远匹配不上）
+function highlightTokens(text, tokens){
+    const toks = (tokens||[]).filter(t => t && t.length >= 2)
+        .map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    if(!toks.length) return escapeHtml(text);
+    const re = new RegExp('(' + toks.join('|') + ')', 'gi');
+    return escapeHtml(text).replace(re, '<mark style="background:rgba(79,172,254,.3);color:#fff;padding:0 2px;border-radius:2px">$1</mark>');
+}
+
 function escapeHtml(s) {
     const d = document.createElement('div');
     d.textContent = s;
@@ -1650,7 +1738,7 @@ if(drop){
 })();
 </script>
 <!-- 宁家本地模型引擎（浏览器内运行，仅切换到「宁家模型」时才下载模型） -->
-<script src="./ningjia-tokenizer.js?v=20261202c"></script>
-<script src="./ningjia-engine.js?v=20261202c"></script>
+<script src="./ningjia-tokenizer.js?v=20261202d"></script>
+<script src="./ningjia-engine.js?v=20261202d"></script>
 </body>
 </html>
