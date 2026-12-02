@@ -25,7 +25,7 @@
       if (done) break;
       chunks.push(value);
       received += value.length;
-      if (onProgress) onProgress(received, total || received);
+      if (onProgress) onProgress(received, Math.max(total || 0, received));
     }
     const out = new Uint8Array(received);
     let off = 0;
