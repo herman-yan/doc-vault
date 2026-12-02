@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-build="20261202c">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -845,18 +845,41 @@ function setAnswerEngine(engine, el){
 
 async function askWithLocalModel(q, box){
     if(!window.NingjiaEngine){ box.innerHTML = '<div class="answer-tip warn">⚠️ 本地模型未加载成功，请刷新页面重试。</div>'; return; }
-    box.innerHTML = '<div class="answer-loading"><span class="dot"></span><span class="dot"></span><span class="dot"></span> 正在准备宁家本地模型…</div>';
+    // 答案区在首屏下方，点击后先把它带到眼前，避免「点了没反应」的错觉
+    try { box.scrollIntoView({behavior:'smooth', block:'center'}); } catch(e){}
+    const dots = '<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
+    const started = Date.now();
+    let stage = '正在准备宁家本地模型…', lastPartial = '';
+    const paint = (msg, extra)=>{
+        const s = Math.round((Date.now()-started)/1000);
+        const tip = extra || (s>300
+            ? '已等待 '+s+' 秒，时间偏长；可刷新页面重试，或切换到「智能检索」'
+            : '已等待 '+s+' 秒 · 首次加载约 1-3 分钟，请保持页面打开');
+        box.innerHTML = '<div class="answer-loading">'+dots+' '+escapeHtml(msg)
+            + '<div style="margin-top:10px;font-size:12px;color:var(--text-muted);line-height:1.7">'+escapeHtml(tip)+'</div>'
+            + '</div>';
+    };
+    paint(stage);
+    // 装配模型、逐字生成这类长时间阶段也持续给可见反馈，不让页面像卡住
+    const beat = setInterval(()=>{
+        if(stage.indexOf('正在生成')===0 && lastPartial) paint(stage, '已生成：'+lastPartial.slice(0,120));
+        else paint(stage);
+    }, 3000);
     try {
         const ans = await window.NingjiaEngine.ask(q, {
-            onProgress: (msg)=>{ box.innerHTML = '<div class="answer-loading"><span class="dot"></span><span class="dot"></span><span class="dot"></span> '+escapeHtml(msg)+'</div>'; }
+            onProgress: (msg)=>{ stage = msg; paint(msg); },
+            onToken: (partial)=>{
+                stage = '正在生成回答…'; lastPartial = partial;
+                paint(stage, '已生成：'+String(partial).slice(0,120));
+            }
         });
         if(!ans){ box.innerHTML = '<div class="answer-tip warn">模型未返回内容，请换个说法试试。</div>'; return; }
         box.innerHTML = '<div class="answer-card ai"><div class="answer-head"><span class="answer-badge ai">🧠</span><span>宁家本地模型回答</span></div>'
             + '<div class="answer-body"><p style="margin:0;line-height:1.8">'+escapeHtml(ans)+'</p></div>'
             + '<div class="answer-foot">模型在本机浏览器内运行，问题不会上传 · 涉及金额、比例、责任人请回原文核对</div></div>';
     } catch(err){
-        box.innerHTML = '<div class="answer-tip warn">⚠️ 宁家模型暂时没能回答：'+escapeHtml(String(err&&err.message||err))+'。请稍后重试，或切换到「智能检索」继续查询。</div>';
-    }
+        box.innerHTML = '<div class="answer-tip warn">⚠️ 宁家模型暂时没能回答：'+escapeHtml(String(err&&err.message||err))+'。请刷新页面后重试，或切换到「智能检索」继续查询。</div>';
+    } finally { clearInterval(beat); }
 }
 
 async function askQuestion(){
@@ -1600,8 +1623,34 @@ if(drop){
     drop.addEventListener('drop', e=>{ if(e.dataTransfer && e.dataTransfer.files) handleUploadFiles(e.dataTransfer.files); });
 }
 </script>
+<!-- 页面版本自检：一直开着旧标签页时，发现线上已更新就提示刷新 -->
+<script>
+(function(){
+    var BUILD=(document.documentElement.getAttribute('data-build')||'').trim();
+    if(!BUILD) return;
+    var notified=false;
+    function show(){
+        if(notified) return; notified=true;
+        var bar=document.createElement('div');
+        bar.style.cssText='position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:9999;background:#0e2a1c;border:1px solid #43e97b;color:#b9ffd0;padding:10px 18px;border-radius:10px;font-size:13px;box-shadow:0 8px 30px rgba(0,0,0,.5);cursor:pointer';
+        bar.textContent='📢 知识库页面已更新，点击这里刷新到最新版';
+        bar.onclick=function(){ location.href=location.pathname+'?_r='+Date.now(); };
+        document.body.appendChild(bar);
+    }
+    function check(){
+        try{
+            fetch(location.pathname+'?_v='+Date.now(),{cache:'no-store'})
+                .then(function(r){ return r.ok ? r.text() : ''; })
+                .then(function(html){ var m=html.match(/data-build="([^"]+)"/); if(m && m[1]!==BUILD) show(); })
+                .catch(function(){});
+        }catch(e){}
+    }
+    setTimeout(check,5000);
+    setInterval(check,60000);
+})();
+</script>
 <!-- 宁家本地模型引擎（浏览器内运行，仅切换到「宁家模型」时才下载模型） -->
-<script src="./ningjia-tokenizer.js?v=20261202b"></script>
-<script src="./ningjia-engine.js?v=20261202b"></script>
+<script src="./ningjia-tokenizer.js?v=20261202c"></script>
+<script src="./ningjia-engine.js?v=20261202c"></script>
 </body>
 </html>
