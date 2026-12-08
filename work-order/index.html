@@ -609,8 +609,35 @@ function afShowSyncStatus(msg, type) {
   if (typeof showUploadStatus === 'function') showUploadStatus('☁ ' + msg, type || 'info');
 }
 
-// 账号库、人员名单任一被修改，也推送到公共副本
-if (typeof AUTH !== 'undefined' && AUTH.onChange) AUTH.onChange(() => afScheduleSync(false));
+// 统一工程师池：台账内置名单 ∪ 权限管理里启用中的维修技师账号。
+// 权限管理新增的技师账号只存在 nj_accounts，过去派单下拉只认 APP.engineers，
+// 导致手动添加的工程师（如赵维）无法被派单；这里合并后所有选人入口共用同一口径。
+// 纯读取、不改数据；停用账号不进入池，避免给无法登录的人派工。
+function afEngineerPool() {
+  const out = [];
+  const seen = Object.create(null);
+  const add = (n) => {
+    const name = String(n == null ? '' : n).trim();
+    if (!name) return;
+    const key = (typeof AFG !== 'undefined' && AFG.normName) ? AFG.normName(name) : name;
+    if (!key || seen[key]) return;
+    seen[key] = 1;
+    out.push(name);
+  };
+  (APP.engineers || []).forEach(add);
+  try {
+    if (typeof AUTH !== 'undefined' && AUTH.list) {
+      AUTH.list().forEach(a => { if (a && a.active !== false && a.role === 'TECHNICIAN') add(a.name); });
+    }
+  } catch (e) { /* 账号模块不可用时退回内置名单 */ }
+  return out;
+}
+
+// 账号库、人员名单任一被修改，也推送到公共副本；账号变更可能改变工程师池，顺带刷新当前页
+if (typeof AUTH !== 'undefined' && AUTH.onChange) AUTH.onChange(() => {
+  afScheduleSync(false);
+  if (typeof renderPage === 'function' && !document.getElementById('modalOverlay')?.classList?.contains('show')) renderPage();
+});
 if (typeof AFG !== 'undefined' && AFG.onNameBookChange) AFG.onNameBookChange(() => afScheduleSync(false));
 
 // 手动同步按钮：把本机推上去，再拉回公共副本（管理员可见）
@@ -725,8 +752,8 @@ function customerOptionsHtml(selected) {
 // 姓名名单 = 台账自动提取 ∪ 手动补充 − 手动隐藏（见 AFG.nameRoster）。
 function afNameRoster() {
   try {
-    return AFG.nameRoster([APP.warrantyOrders, APP.nonWarrantyOrders, APP.engineers.map(n => ({ engineer: n })), APP.reporters.map(n => ({ reporter: n }))]);
-  } catch (e) { return (APP.engineers || []).slice(); }
+    return AFG.nameRoster([APP.warrantyOrders, APP.nonWarrantyOrders, afEngineerPool().map(n => ({ engineer: n })), APP.reporters.map(n => ({ reporter: n }))]);
+  } catch (e) { return afEngineerPool(); }
 }
 
 function renderIdentityBar() {
@@ -1008,7 +1035,7 @@ let atDirCache = {};
 let atNamesCache = [];
 
 function afAtEngineerNames() {
-  const set = new Set(APP.engineers || []);
+  const set = new Set(afEngineerPool());
   [APP.warrantyOrders, APP.nonWarrantyOrders, APP.unclassifiedOrders].forEach(list => {
     (list || []).forEach(o => {
       const n = o.engineer || o.repairEngineer || '';
@@ -1397,7 +1424,7 @@ function openTransferRequest(kind, id) {
   const o = afFindOrder(kind, id);
   if (!o) return;
   const busy = afEngineerNames(kind, o);
-  const candidates = (APP.engineers || []).filter(e => busy.indexOf(e) < 0);
+  const candidates = afEngineerPool().filter(e => busy.indexOf(e) < 0);
   showModal(`
     <div class="modal-header"><div class="modal-title">申请协同转单 - ${afEsc(o.id)}</div><button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div class="modal-body">
@@ -2062,7 +2089,7 @@ function openUnclassifiedDispatchDialog(id) {
         <div class="form-group"><label class="form-label">维修工程师<span class="required">*</span></label>
           <select class="form-select" id="u_dispatch_eng">
             <option value="">-- 请选择 --</option>
-            ${(APP.engineers || []).map(e => `<option value="${afEsc(e)}" ${picked === e ? 'selected' : ''}>${afEsc(e)}</option>`).join('')}
+            ${afEngineerPool().map(e => `<option value="${afEsc(e)}" ${picked === e ? 'selected' : ''}>${afEsc(e)}</option>`).join('')}
           </select>
         </div>
         <div class="form-group full"><label class="form-label">中台备注（选填）</label><textarea class="form-textarea" id="u_dispatch_note" rows="2" placeholder="例如：客户已约明天上午上门，类型待确认"></textarea></div>
@@ -2252,7 +2279,7 @@ function openClassifySkipQuoteDialog(id) {
         <div class="form-group"><label class="form-label">维修工程师<span class="required">*</span></label>
           <select class="form-select" id="classify_skip_eng">
             <option value="">-- 请选择 --</option>
-            ${APP.engineers.map(e => `<option value="${afEsc(e)}" ${picked === e ? 'selected' : ''}>${afEsc(e)}</option>`).join('')}
+            ${afEngineerPool().map(e => `<option value="${afEsc(e)}" ${picked === e ? 'selected' : ''}>${afEsc(e)}</option>`).join('')}
           </select>
         </div>
         <div class="form-group full"><label class="form-label">中台备注（选填）</label><textarea class="form-textarea" id="classify_skip_note" rows="2" placeholder="例如：客户已确认免报价，直接安排上门维修"></textarea></div>
@@ -2372,7 +2399,7 @@ function renderWarrantyList() {
       <input class="form-input search-input" placeholder="搜索客户/车辆/编号..." oninput="searchWarranty(this.value)" id="wnSearch">
       <select class="form-select" onchange="filterWarrantyEngineer(this.value)" id="wnEngFilter">
         <option value="">全部工程师</option>
-        ${APP.engineers.map(e => `<option value="${e}">${e}</option>`).join('')}
+        ${afEngineerPool().map(e => `<option value="${e}">${e}</option>`).join('')}
       </select>
     </div>
     <div class="card" style="padding:0">
@@ -2457,7 +2484,7 @@ function renderNonWarrantyList() {
       <input class="form-input search-input" placeholder="搜索客户/车牌/编号..." oninput="searchNonWarranty(this.value)" id="nwSearch">
       <select class="form-select" onchange="filterNonWarrantyEngineer(this.value)" id="nwEngFilter">
         <option value="">全部工程师</option>
-        ${APP.engineers.map(e => `<option value="${e}">${e}</option>`).join('')}
+        ${afEngineerPool().map(e => `<option value="${e}">${e}</option>`).join('')}
       </select>
       <select class="form-select" onchange="filterNonWarrantyProject(this.value)" id="nwProjFilter">
         <option value="">全部项目类型</option>
@@ -2725,7 +2752,7 @@ function openWarrantyForm(id, kind) {
             <label class="form-label">责任工程师</label>
             <select class="form-select" id="f_wn_engineer">
               <option value="">-- 请选择 --</option>
-              ${APP.engineers.map(e => `<option value="${e}" ${o?.engineer===e?'selected':''}>${e}</option>`).join('')}
+              ${afEngineerPool().map(e => `<option value="${e}" ${o?.engineer===e?'selected':''}>${e}</option>`).join('')}
             </select>
           </div>
           <div class="form-group">
@@ -3042,7 +3069,7 @@ function openNonWarrantyForm(id) {
             <label class="form-label">维修工程师</label>
             <select class="form-select" id="f_nw_repairEngineer">
               <option value="">-- 请选择 --</option>
-              ${APP.engineers.map(e => `<option value="${e}" ${o?.repairEngineer===e?'selected':''}>${e}</option>`).join('')}
+              ${afEngineerPool().map(e => `<option value="${e}" ${o?.repairEngineer===e?'selected':''}>${e}</option>`).join('')}
             </select>
           </div>
           <div class="form-group">
@@ -3445,7 +3472,7 @@ function dispatchWarranty(id) {
           <label class="form-label">选择工程师<span class="required">*</span></label>
           <select class="form-select" id="dispatch_eng">
             <option value="">-- 请选择 --</option>
-            ${APP.engineers.map(e => `<option value="${e}" ${o.engineer===e?'selected':''}>${e}</option>`).join('')}
+            ${afEngineerPool().map(e => `<option value="${e}" ${o.engineer===e?'selected':''}>${e}</option>`).join('')}
           </select>
         </div>
         <div class="form-group full">
@@ -3488,7 +3515,7 @@ function openSkipQuoteModal(kind, id) {
         <div class="form-group"><label class="form-label">选择维修工程师<span class="required">*</span></label>
           <select class="form-select" id="skip_quote_eng">
             <option value="">-- 请选择 --</option>
-            ${APP.engineers.map(e => `<option value="${afEsc(e)}" ${picked === e ? 'selected' : ''}>${afEsc(e)}</option>`).join('')}
+            ${afEngineerPool().map(e => `<option value="${afEsc(e)}" ${picked === e ? 'selected' : ''}>${afEsc(e)}</option>`).join('')}
           </select>
         </div>
         <div class="form-group full"><label class="form-label">中台备注（选填）</label><textarea class="form-textarea" id="skip_quote_note" rows="2" placeholder="写明免报价原因或派工交代事项"></textarea></div>
@@ -3519,7 +3546,7 @@ let settleWorkerCount = 1;
 let settleDraft = null;
 
 function settleNames(o) {
-  return Array.from(new Set([].concat(APP.engineers || [], [o.engineer, o.repairEngineer], o.coEngineers || []).filter(Boolean)));
+  return Array.from(new Set([].concat(afEngineerPool(), [o.engineer, o.repairEngineer], o.coEngineers || []).filter(Boolean)));
 }
 
 function settleWorkerBlock(id, i, names) {
@@ -3787,7 +3814,7 @@ function renderEngineers() {
       <div class="table-wrap"><table>
         <thead><tr><th>工程师</th><th>保内在修</th><th>保内已竣工</th><th>保外维修中</th><th>保外已完成</th><th>本月产值</th><th>操作</th></tr></thead>
         <tbody>
-          ${APP.engineers.map(e => {
+          ${afEngineerPool().map(e => {
             const wnActive = APP.warrantyOrders.filter(o => o.engineer===e && ['已接单','在修'].includes(o.status)).length;
             const wnDone = APP.warrantyOrders.filter(o => o.engineer===e && ['已竣工','已报单','已结算','已结清'].includes(o.status)).length;
             const nwActive = APP.nonWarrantyOrders.filter(o => o.repairEngineer===e && o.status==='待客户确认').length;
