@@ -184,6 +184,25 @@
     return postPayload(buildPayload(kind, order, engineer, operator, opts.now, opts), opts);
   }
 
+  // 工程师更新工单状态：与「派单提醒」分开成独立场景，服务端据此渲染不同文案与独立去重。
+  // engineer 取责任工程师（而非操作人），这样群里 @ 到的仍是该单负责人。
+  function buildStatusPayload(kind, order, engineer, operator, change, now, opts) {
+    opts = opts || {};
+    var c = change || {};
+    var p = buildPayload(kind, order, engineer, operator, now, opts);
+    p.scene = 'status';
+    p.fromStatus = clean(c.from) || '—';
+    p.toStatus = clean(c.to) || '—';
+    p.actionLabel = clean(c.label) || '状态更新';
+    p.note = clean(c.note) || '—';
+    return p;
+  }
+
+  function notifyStatus(kind, order, engineer, operator, change, opts) {
+    opts = opts || {};
+    return postPayload(buildStatusPayload(kind, order, engineer, operator, change, opts.now, opts), opts);
+  }
+
   // 「已接单未进行」每日清单：仍然走同一条转发通道，正文列出工单与等待天数。
   function sendDigest(items, operator, opts) {
     opts = opts || {};
@@ -212,6 +231,8 @@
     orderUrl: orderUrl,
     buildPayload: buildPayload,
     notify: notify,
+    buildStatusPayload: buildStatusPayload,
+    notifyStatus: notifyStatus,
     sendDigest: sendDigest,
     getAtDirectory: getAtDirectory,
     saveAtDirectory: saveAtDirectory

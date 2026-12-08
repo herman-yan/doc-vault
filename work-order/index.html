@@ -985,16 +985,24 @@ function afSetWaitState(kind, id, value) {
   }
   const sub = afNormRepairSub(value);
   if (value && !sub) { showUploadStatus('等待状态不在可选范围内', 'error'); return; }
-  const from = afStatusText(kind, o);
+  const oldSub = afNormRepairSub(o.repairSubStatus);
+  const from = afDisplayStatus({ kind: kind, o: o }) + (oldSub ? ' · ' + oldSub : '');
   if (sub) o.repairSubStatus = sub;
   else delete o.repairSubStatus;
   o.statusEditedAt = new Date().toISOString();
   o.statusEditor = ME.name;
-  AFG.appendAudit(o, { action: 'wait_state', from: from, to: afStatusText(kind, o), actor: ME, note: sub ? '设置等待状态' : '取消等待状态' });
+  const after = afDisplayStatus({ kind: kind, o: o }) + (sub ? ' · ' + sub : '');
+  AFG.appendAudit(o, { action: 'wait_state', from: from, to: after, actor: ME, note: sub ? '设置等待状态' : '取消等待状态' });
   saveData(APP);
   closeModal();
-  showUploadStatus(sub ? ('状态已更新为「' + afStatusText(kind, o) + '」') : '已取消等待，恢复为「在修」', 'success');
+  const doneMsg = sub ? ('状态已更新为「' + after + '」') : '已取消等待，恢复为「在修」';
   renderPage();
+  if (ME && ME.role === 'TECHNICIAN') {
+    showUploadStatus(doneMsg + '，正在推送钉钉提醒…', 'info');
+    pushStatusNotice(kind, o, from, after, sub ? '设置等待状态' : '取消等待状态', sub ? ('等待状态：' + sub) : '恢复在修', doneMsg);
+  } else {
+    showUploadStatus(doneMsg, 'success');
+  }
 }
 
 // 派单成功后推送钉钉提醒。提醒失败不阻断工单流转，结果回写状态栏，并提供手动重试。
@@ -1027,6 +1035,38 @@ function retryDispatchNotice() {
   const n = lastDispatchNotice;
   if (!n) return;
   pushDispatchNotice(n.kind, n.order, n.engineer, n.doneMsg, { force: true });
+}
+
+// 工程师改动工单状态后的钉钉提醒。与派单提醒分场景，文案和去重互不影响；
+// 推送失败只提示、不回滚工单流转，并提供重试入口。
+let lastStatusNotice = null;
+function pushStatusNotice(kind, order, from, to, label, note, doneMsg, opts) {
+  const engineer = (order && (order.engineer || order.repairEngineer)) || '';
+  if (!engineer) return;
+  opts = opts || {};
+  const operator = (typeof ME !== 'undefined' && ME && ME.name) ? ME.name : '';
+  lastStatusNotice = { kind: kind, order: order, engineer: engineer, from: from, to: to, label: label, note: note, doneMsg: doneMsg, operator: operator };
+  if (typeof DISPATCH_NOTIFY === 'undefined' || typeof DISPATCH_NOTIFY.notifyStatus !== 'function') return;
+  const l = kind === 'WN' ? '保内' : (kind === 'U' ? '待分类' : '保外');
+  DISPATCH_NOTIFY.notifyStatus(l, order, engineer, operator,
+    { from: from, to: to, label: label, note: note }, { force: !!opts.force }).then(r => {
+    let tail;
+    if (r.ok) {
+      tail = '状态更新已推送钉钉' + (r.atMatched ? '（已@责任工程师）' : '');
+    } else if (r.skipped) {
+      tail = '近期已推送过相同状态更新，已自动跳过';
+    } else {
+      tail = '状态更新未推送到钉钉（' + afEsc(r.msg) + '）' +
+        ' <button class="btn btn-sm btn-outline" style="margin-left:8px" onclick="retryStatusNotice()">重试提醒</button>';
+    }
+    showUploadStatus((doneMsg || '状态已更新') + '；' + tail, r.ok ? 'success' : 'error');
+  });
+}
+
+function retryStatusNotice() {
+  const n = lastStatusNotice;
+  if (!n) return;
+  pushStatusNotice(n.kind, n.order, n.from, n.to, n.label, n.note, n.doneMsg, { force: true });
 }
 
 // ===== 钉钉@名单设置（管理员）=====
@@ -1155,6 +1195,7 @@ function afCommit(kind, id, action, payload) {
   if (!o) return showUploadStatus('工单不存在，或当前岗位无权查看', 'error');
   const t = afTransitionOf(kind, o.status, action);
   if (!t) return showUploadStatus('当前状态「' + o.status + '」没有该操作，请刷新后以台账当前状态为准', 'error');
+  const beforeStatus = afDisplayStatus({ kind: kind, o: o });
   payload = Object.assign({ requestId: AFG.newRequestId() }, payload || {});
   if (action === 'skip_quote') {
     payload.note = '跳过报价直接派工给 ' + payload.engineer + (payload.note ? '；' + payload.note : '');
@@ -1186,6 +1227,10 @@ function afCommit(kind, id, action, payload) {
   if (action === 'dispatch' || action === 'skip_quote') {
     showUploadStatus(flowMsg + '，正在推送钉钉提醒…', 'info');
     pushDispatchNotice(kind, o, payload.engineer, flowMsg);
+  } else if (ME && ME.role === 'TECHNICIAN') {
+    // 工程师改动状态才推状态更新提醒；质检/报单/财务等角色流转不推，避免群里刷屏。
+    showUploadStatus(flowMsg + '，正在推送钉钉提醒…', 'info');
+    pushStatusNotice(kind, o, beforeStatus, afDisplayStatus({ kind: kind, o: o }), t.label, payload.note || '', flowMsg);
   } else {
     showUploadStatus(flowMsg, 'success');
   }
@@ -2148,8 +2193,9 @@ function startUnclassifiedRepair(id) {
   saveData(APP);
   closeModal();
   renderPage();
-  showUploadStatus('已开始维修，工单类型可稍后在「指定类型」中补设', 'success');
-  pushDispatchNotice('U', next, next.engineer, '工单已开始维修，类型可稍后补设');
+  const doneMsg = '工单已开始维修，类型可稍后在「指定类型」中补设';
+  showUploadStatus(doneMsg + '，正在推送钉钉提醒…', 'info');
+  pushStatusNotice('U', next, from, '在修', '开始维修', '待分类工单直接开工，工单类型待补设', doneMsg);
 }
 
 // 待归类工单：把「编辑 / 派工 / 指定类型 / 归类保内 / 归类保外 / 免报价派工」收敛为一个弹窗，
