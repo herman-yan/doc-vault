@@ -293,6 +293,20 @@ ok('pullAccounts 网络失败时保留本机账号供离线登录', async () => 
   assert.strictEqual(JSON.parse(st.getItem('nj_accounts')).accounts[0].name, '赵轩');
 });
 
+ok('packLocal 排除本机预置管理员，避免覆盖云端正式口令和权限', () => {
+  const st = mkStore({
+    nj_accounts: { version: 1, accounts: [
+      { name: '赵轩', role: 'ADMIN', localSeed: true, updatedAt: '' },
+      { name: '杨国志', role: 'TECHNICIAN', active: true, updatedAt: NOW }
+    ] }
+  });
+  const p = S.packLocal(st);
+  assert.deepStrictEqual(p.data.nj_accounts.map(a => a.name), ['杨国志']);
+  const raw = JSON.parse(st.getItem('nj_accounts'));
+  assert.strictEqual(raw.accounts.length, 2);
+  assert.strictEqual(raw.accounts[0].localSeed, true);
+});
+
 // 异步用例用队列串行执行，保证统计完成后再退出
 (async () => {
   await Promise.all(pending);

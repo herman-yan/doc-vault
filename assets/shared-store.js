@@ -76,7 +76,8 @@
         reporters: Array.isArray(orders.reporters) ? orders.reporters.slice() : [],
         idCounters: (orders.idCounters && typeof orders.idCounters === 'object') ? orders.idCounters : {}
       },
-      nj_accounts: accountsArray(readJson(storage, STORAGE.accounts, [])),
+      // localSeed 是新浏览器的离线兜底管理员，不上传、不覆盖云端正式账号。
+      nj_accounts: accountsArray(readJson(storage, STORAGE.accounts, [])).filter(function (a) { return !(a && a.localSeed); }),
       af_namebook: readJson(storage, STORAGE.namebook, { extra: [], hidden: [] }) || { extra: [], hidden: [] }
     };
     return { data: data, stamp: stamp };

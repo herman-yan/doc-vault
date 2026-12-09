@@ -23,6 +23,14 @@
   var PEPPER = 'ningjia-workshop-2026';   // 固定调味值，抬高直接读哈希的成本
   var DB_VERSION = 1;
 
+  // 开箱即用的默认管理员：全新浏览器（账号库为空）打开站点即可用这些姓名 + 口令
+  // 登录进入管理界面。一旦账号库非空（管理员已开始自行添加同事），本逻辑完全不介入，
+  // 因此不会覆盖任何人改过的口令、角色或停用状态。
+  var SEED_ADMINS = [
+    { name: '赵轩', pwd: '000000' },
+    { name: '刘晓', pwd: '000000' }
+  ];
+
   // 可分配页面（与 work-order 导航 data-page 对齐；'report' 为报表中心）
   var PAGE_IDS = ['dashboard', 'report', 'warranty', 'nonwarranty', 'warehouse', 'engineers', 'export'];
   var PAGE_LABELS = {
@@ -176,9 +184,26 @@
     } catch (e) { return emptyDb(); }
   }
 
-  function save(db) {
+  // 账号库变更钩子：页面用它把账号配置同步到公共副本（跨设备共享）。
+  // 纯逻辑层不主动依赖网络，钩子缺省时行为完全不变。
+  var onChangeHooks = [];
+  function onChange(fn) {
+    if (typeof fn === 'function') onChangeHooks.push(fn);
+    return function () {
+      var i = onChangeHooks.indexOf(fn);
+      if (i >= 0) onChangeHooks.splice(i, 1);
+    };
+  }
+  function fireChange(reason) {
+    onChangeHooks.slice().forEach(function (fn) {
+      try { fn(reason); } catch (e) {}
+    });
+  }
+
+  function save(db, silent) {
     var d = db && Array.isArray(db.accounts) ? db : emptyDb();
     try { store().setItem(ACCOUNTS_KEY, JSON.stringify({ version: DB_VERSION, accounts: d.accounts })); } catch (e) {}
+    if (!silent) fireChange('accounts');
     return d;
   }
 
@@ -350,6 +375,7 @@
       if (hashPwd(oldPwd, a.pwd.salt) !== a.pwd.hash) return { ok: false, error: '原口令不正确' };
     }
     db.accounts[i].pwd = makeCredential(pwd);
+    delete db.accounts[i].localSeed;
     db.accounts[i].updatedAt = nowIso();
     save(db);
     return { ok: true };
@@ -362,6 +388,7 @@
     var guard = wouldDropLastAdmin(db, function (arr) { arr[i].pwd = null; });
     if (!guard.ok) return guard;
     db.accounts[i].pwd = null;
+    delete db.accounts[i].localSeed;
     db.accounts[i].updatedAt = nowIso();
     save(db);
     return { ok: true };
@@ -440,6 +467,33 @@
     return { ok: true, account: get(clean) };
   }
 
+  // ===== 预置管理员（开箱即用，仅对全新账号库生效）=====
+  // 用于站点首次交付：账号库为空时，赵轩/刘晓直接成为管理员，口令 000000。
+  // 只要库里已有任意账号就完全不动作，因此不会覆盖已交付后任何人改过的口令、
+  // 角色、停用状态，也不会破坏页面集成测试里预置的账号库。
+  function seedAdmins(defs) {
+    var db = load();
+    if (db.accounts.length > 0) return { ok: true, seeded: false, count: 0, reason: 'has-accounts' };
+
+    var list2 = Array.isArray(defs) && defs.length ? defs : SEED_ADMINS;
+    var created = 0;
+    list2.forEach(function (d) {
+      if (!d || !d.name) return;
+      var nm = String(d.name).replace(/[\s\u3000\u00a0]+/g, '');
+      if (!nm) return;
+      var acc = normalizeAccount({ name: nm, role: 'ADMIN', admin: true, active: true, scope: 'all' });
+      acc.pwd = makeCredential(String(d.pwd || '000000'));
+      // 仅为本机离线兜底：不触发上传，也不参与共享打包，避免新浏览器用 000000
+      // 覆盖云端已修改的同名管理员。用户真正改权限/口令时 normalizeAccount 会去掉此标记。
+      acc.localSeed = true;
+      acc.updatedAt = '';
+      db.accounts.push(acc);
+      created++;
+    });
+    if (created) save(db, true);
+    return { ok: true, seeded: created > 0, created: created, count: created };
+  }
+
   // ===== 名单候选（用于管理员新增账号时挑选）=====
   // 台账提取 ∪ 手动补充 − 手动隐藏，排除已有账号者
   function nameCandidates(groups) {
@@ -488,6 +542,9 @@
     needsBootstrap: needsBootstrap,
     bootstrap: bootstrap,
     emergencyReset: emergencyReset,
+    seedAdmins: seedAdmins,
+    onChange: onChange,
+    SEED_ADMINS: SEED_ADMINS,
     nameCandidates: nameCandidates
   };
 
