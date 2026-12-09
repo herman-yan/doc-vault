@@ -1373,31 +1373,19 @@ function afConfirmAction(kind, id, action) {
   afCommit(kind, id, action, payload);
 }
 
-// ===== 结构化质检：11 项清单 + 数值门槛 =====
+// ===== 技师自检申报竣工（已取消结构化清单，仅留完工信息与责任分离留痕）=====
 function afOpenQcModal(kind, id) {
   const o = afFindOrder(kind, id);
   const html = `
     <div class="modal-header"><div class="modal-title">技师自检申报竣工 - ${afEsc(o.id)}</div>
       <button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div class="modal-body">
-      <div class="qc-fact">清单模板：${afEsc(AFG.QC_TEMPLATE_VERSION)}　申报人：${afEsc(ME.name)}（${afEsc(AFG.roleLabel(ME.role))}）<br>
-        11 项须全部确认通过，三项数值门槛须如实填写；未通过项会阻断提交。</div>
-      <div class="qc-list">
-        ${AFG.QC_ITEMS.map(i => `
-          <label class="qc-item"><input type="checkbox" id="qc_${i.code}"><span>${afEsc(i.label)}</span></label>`).join('')}
-      </div>
-      <div class="qc-gates">
-        <div class="form-group"><label class="form-label">绝缘阻值(mΩ)</label><input class="form-input" type="number" step="0.01" id="qc_insulationMohm"></div>
-        <div class="form-group"><label class="form-label">容量恢复率(%)</label><input class="form-input" type="number" step="0.01" id="qc_capacityRecoveryPct" placeholder="95 ~ 999.99"></div>
-        <div class="form-group"><label class="form-label">72小时压降(mV)</label><input class="form-input" type="number" step="0.01" id="qc_voltageDrop72hMv" placeholder="0 ~ 30"></div>
-      </div>
-      <div class="form-group full" style="margin-top:10px"><label class="form-label">完工日期 / 工程师备注</label>
+      <div class="form-group full"><label class="form-label">完工日期 / 工程师备注</label>
         <div style="display:grid;grid-template-columns:1fr;gap:8px">
           <input class="form-input" type="date" id="comp_date" value="${todayStr()}">
         </div>
-        <textarea class="form-textarea" id="comp_note" rows="2" placeholder="维修情况、更换配件等" style="margin-top:8px"></textarea>
+        <textarea class="form-textarea" id="comp_note" rows="3" placeholder="维修情况、更换配件等" style="margin-top:8px"></textarea>
       </div>
-      <div class="qc-err" id="afQcErr"></div>
       <div class="qc-version">提交后直接进入「待质检终检」；终检须由技师以外的人执行（责任分离），通过即可竣工。</div>
     </div>
     <div class="modal-footer">
@@ -1409,36 +1397,27 @@ function afOpenQcModal(kind, id) {
 
 function afSubmitQc(kind, id) {
   const val = i => (document.getElementById(i) || {}).value;
-  const qc = {
-    items: AFG.QC_CODES.map(c => ({ code: c, passed: !!(document.getElementById('qc_' + c) || {}).checked })),
-    insulationMohm: val('qc_insulationMohm'),
-    capacityRecoveryPct: val('qc_capacityRecoveryPct'),
-    voltageDrop72hMv: val('qc_voltageDrop72hMv')
-  };
-  const v = AFG.validateQC(qc);
-  if (!v.ok) {
-    document.getElementById('afQcErr').innerHTML = v.errors.map(e => '· ' + afEsc(e)).join('<br>');
-    return;
-  }
   const o = afFindOrder(kind, id);
   o.completeDate = val('comp_date');
   o.engineerNote = val('comp_note');
   // 工程师产值已取消录入；历史字段 engineerOutput 保留只读备查
-  // applyTransition 的结构化质检约定放在 payload.qc 下（stampQc 也按此留档）
-  afCommit(kind, id, 'self_check', { qc: qc, note: val('comp_note') });
+  // 自检只提交完工信息与留痕，不再要求 11 项清单与数值门槛
+  afCommit(kind, id, 'self_check', { note: val('comp_note') });
 }
 
 function afQcFactsHtml(o) {
   const q = (o && o.qc) || {};
   if (!q.self) return '<div class="qc-err">该单为历史数据，没有技师自检事实。请补录自检后再走复检/终检。</div>';
   const g = q.self.qc || {};
-  const rows = AFG.QC_ITEMS.map(i => {
+  // 新单据不再填清单与数值；历史单据仍按原样展示已留档的质检事实。
+  const legacy = Array.isArray(g.items) && g.items.length > 0;
+  const rows = legacy ? AFG.QC_ITEMS.map(i => {
     const it = (g.items || []).find(x => x.code === i.code) || {};
     return `<span class="${it.passed ? 'ok' : 'no'}">${it.passed ? '✓' : '✗'} ${afEsc(i.label)}</span>`;
-  }).join('　');
+  }).join('　') : '';
+  const gates = legacy ? `<br>绝缘阻值 ${afEsc(g.insulationMohm)} mΩ · 容量恢复率 ${afEsc(g.capacityRecoveryPct)}% · 72h 压降 ${afEsc(g.voltageDrop72hMv)} mV` : '';
   return `<div class="qc-fact">
-      <b>技师自检事实</b>（${afEsc(q.self.name)}，${afEsc(q.self.templateVersion || '')}）<br>${rows}<br>
-      绝缘阻值 ${afEsc(g.insulationMohm)} mΩ · 容量恢复率 ${afEsc(g.capacityRecoveryPct)}% · 72h 压降 ${afEsc(g.voltageDrop72hMv)} mV
+      <b>技师自检事实</b>（${afEsc(q.self.name)}，${afEsc((q.self.at || '').replace('T', ' ').slice(0, 16))}）${legacy ? '，' + afEsc(q.self.templateVersion || '') : ''}${rows ? '<br>' + rows : ''}${gates}
       ${q.team ? '<br><b>班组复检</b>：' + afEsc(q.team.name) + ' ' + afEsc(q.team.result) : ''}
       ${q.final ? '<br><b>质检终检</b>：' + afEsc(q.final.name) + ' ' + afEsc(q.final.result) : ''}
     </div>

@@ -385,10 +385,8 @@
       return { ok: false, error: '该单没有技师自检事实（历史数据），需先补录自检或由质检员走异常治理，不能直接判定终检通过' };
     }
 
-    if (t.stage === 'SELF') {
-      var v = validateQC(payload && payload.qc);
-      if (!v.ok) return { ok: false, error: '结构化质检未通过：' + v.errors.join('；') };
-    }
+    // 技师自检申报已取消 11 项清单 + 数值门槛，提交即视为自检合格；
+    // validateQC 仅保留用于历史单据的质检事实展示，不再作为流转闸门。
     if (t.stage === 'TEAM' || t.stage === 'FINAL') {
       var duty = assertDistinctActor(order, t.stage, actor);
       if (!duty.ok) return { ok: false, error: duty.error };
@@ -427,7 +425,7 @@
   function stampQc(order, t, actor, payload) {
     order.qc = order.qc || {};
     var at = nowIso();
-    if (t.stage === 'SELF') order.qc.self = { name: actor.name, role: actor.role, at: at, qc: payload.qc, templateVersion: QC_TEMPLATE_VERSION };
+    if (t.stage === 'SELF') order.qc.self = { name: actor.name, role: actor.role, at: at, qc: payload.qc, note: payload && payload.note, templateVersion: QC_TEMPLATE_VERSION };
     else if (t.stage === 'TEAM') order.qc.team = { name: actor.name, role: actor.role, at: at, result: t.action };
     else if (t.stage === 'FINAL') order.qc.final = { name: actor.name, role: actor.role, at: at, result: t.action };
     if (t.action === 'reject') { order.qc.rejectedBy = { name: actor.name, stage: t.stage, at: at, reason: payload && payload.reason }; }
