@@ -380,11 +380,10 @@ tbody tr { cursor: pointer; }
 
 <!-- Main Content -->
 <div class="main" id="mainContent">
-  <!-- Hidden file input for Excel upload -->
+  <!-- 公共导入控件必须留在 pageContent 外：renderPage 只替换业务内容，不能销毁文件框和进度提示。 -->
   <input type="file" id="excelFileInput" accept=".xlsx,.xls,.csv" style="display:none" onchange="handleExcelUpload(this)">
-  <!-- Upload status bar -->
-  <div class="upload-status-bar" id="uploadStatusBar"></div>
-  <!-- Pages will be rendered here -->
+  <div class="upload-status-bar" id="uploadStatusBar" role="status" aria-live="polite"></div>
+  <div id="pageContent"><!-- Pages will be rendered here --></div>
 </div>
 
 <!-- Modal -->
@@ -1739,7 +1738,8 @@ function switchPage(page) {
 }
 
 function renderPage() {
-  const main = document.getElementById('mainContent');
+  // 只替换业务内容；mainContent 里的公共文件框与状态栏必须跨页面保留。
+  const main = document.getElementById('pageContent');
   switch(currentPage) {
     case 'dashboard': main.innerHTML = renderDashboard(); break;
     case 'allorders': main.innerHTML = renderAllOrders(); break;
@@ -4544,13 +4544,22 @@ function handleExcelUpload(input) {
     } catch(err) {
       console.error(err);
       showUploadStatus('❌ 解析失败：' + err.message, 'error');
+    } finally {
+      // 读取/解析结束后再清空，兼容部分手机浏览器；也允许再次选择同一文件。
+      input.value = '';
     }
   };
   reader.onerror = function() {
-    showUploadStatus('❌ 文件读取失败', 'error');
+    showUploadStatus('❌ 文件读取失败，请重新选择文件', 'error');
+    input.value = '';
   };
-  reader.readAsArrayBuffer(file);
-  input.value = '';
+  try {
+    reader.readAsArrayBuffer(file);
+  } catch (err) {
+    console.error(err);
+    showUploadStatus('❌ 无法读取文件：' + err.message, 'error');
+    input.value = '';
+  }
 }
 
 // ===== 数据看板：统一导入入口 =====
@@ -4589,13 +4598,22 @@ function importFromDashboard(input) {
     } catch(err) {
       console.error(err);
       showUploadStatus('❌ 解析失败：' + err.message, 'error');
+    } finally {
+      // 读取/解析结束后再清空，兼容部分手机浏览器；也允许再次选择同一文件。
+      input.value = '';
     }
   };
   reader.onerror = function() {
-    showUploadStatus('❌ 文件读取失败', 'error');
+    showUploadStatus('❌ 文件读取失败，请重新选择文件', 'error');
+    input.value = '';
   };
-  reader.readAsArrayBuffer(file);
-  input.value = '';
+  try {
+    reader.readAsArrayBuffer(file);
+  } catch (err) {
+    console.error(err);
+    showUploadStatus('❌ 无法读取文件：' + err.message, 'error');
+    input.value = '';
+  }
 }
 
 // 生成并下载「保内 + 保外」导入模板（用 SheetJS 在浏览器端生成，无需联网）
