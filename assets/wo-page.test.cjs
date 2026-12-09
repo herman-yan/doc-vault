@@ -12,7 +12,7 @@ const HANDLES = {
   fns: ['renderPage', 'switchPage', 'afCommit', 'afOpenAction', 'afConfirmAction', 'afOpenQcModal', 'afSubmitQc',
     'afActionButtons', 'afWarranty', 'afNonWarranty', 'renderWarrantyList', 'renderNonWarrantyList',
     'confirmDispatchWarranty', 'confirmSettleWarranty', 'afApplyNavPermission', 'viewWarranty', 'afScopeHint',
-    'afNormalizeIncoming', 'afAssignIncomingStatus', 'afMergeInto', 'afStatusPill']
+    'afNormalizeIncoming', 'afAssignIncomingStatus', 'afMergeInto', 'afStatusText', 'afStatusPill']
 };
 
 const seedData = {
@@ -189,7 +189,9 @@ const find = (T, kind, id) => (kind === 'WN' ? T.APP.warrantyOrders : T.APP.nonW
   ok('非空字段合并、空值不覆盖', existed.faultDesc === '表内新描述' && existed.engineer === '刘珍');
   ok('未命中的行作为新增入库', res.added.length === 2 && T.APP.warrantyOrders.length === beforeMerge + 2);
   ok('合并结果如实汇报新增/更新/无变化', /新增 2 条/.test(res.summary) && /更新 1 条/.test(res.summary), res.summary);
-  ok('台账徽标保留原状态名，不显示归一后的名字', T.afStatusPill('WN', { status: '已结清', statusRaw: '关闭工单' }).indexOf('关闭工单') >= 0 && T.afStatusPill('WN', { status: '已结清', statusRaw: '关闭工单' }).indexOf('原「关闭工单」') < 0);
+  ok('台账徽标按当前流程状态展示，不再被导入原状态覆盖', T.afStatusPill('WN', { status: '已结清', statusRaw: '关闭工单' }).indexOf('已结清') >= 0 && T.afStatusPill('WN', { status: '已结清', statusRaw: '关闭工单' }).indexOf('关闭工单') < 0);
+  ok('在修单即使残留「待派工/已完工」原始文案也显示为在修', T.afStatusPill('WN', { status: '在修', statusRaw: '待派工' }).indexOf('在修') >= 0 && T.afStatusPill('NW', { status: '在修', statusRaw: '已完工' }).indexOf('已完工') < 0);
+  ok('旧「维修中-等反馈」还原为在修·等待客户反馈', T.afStatusText('NW', { status: '在修', statusRaw: '维修中-等反馈' }) === '在修 · 等待客户反馈');
   ok('模板认不出的状态也按原名展示，不再提示待确认', T.afStatusPill('WN', { status: '已完工??' }).indexOf('已完工??') >= 0 && T.afStatusPill('WN', { status: '已完工??' }).indexOf('状态待确认') < 0);
   ok('徽标转义状态值，不把表格内容当 HTML 注入', T.afStatusPill('WN', { status: '<img src=x onerror=alert(1)>' }).indexOf('<img') < 0);
 

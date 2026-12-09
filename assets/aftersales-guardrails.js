@@ -3,7 +3,7 @@
  * 供 work-order / warehouse 等页面共用：岗位可见范围、版本化状态机、三级质检、
  * 责任分离、操作留痕、导入去重合并。
  *
- * 定位说明：doc-vault 是静态站点，本层的身份识别与可见范围过滤是「岗位视图分区 + 留痕」，
+ * 定位说明：ningservice-management-system 是静态站点，本层的身份识别与可见范围过滤是「岗位视图分区 + 留痕」，
  * 不是安全边界。真正的访问控制需要统一后端（recruit/ 的 node server.js 是现成样板）。
  */
 (function (root) {
@@ -11,12 +11,12 @@
 
   // ===== 1. 岗位与可见范围 =====
   var ROLES = {
-    REPORTER: { label: '报单员', scopeHint: '负责建单、报单与结算信息录入。' },
+    REPORTER: { label: '报单员', scopeHint: '负责建单与报单信息录入。' },
     DISPATCHER: { label: '调度', scopeHint: '跨保内、保外与待判定工单统一查询、调度、审计和下钻。' },
     TECHNICIAN: { label: '维修技师', scopeHint: '技师只能查看指派给自己的工单。' },
     WAREHOUSE: { label: '库管', scopeHint: '库房与采购只能查看已关联采购单/订货单的工单。' },
     PURCHASER: { label: '采购', scopeHint: '库房与采购只能查看已关联采购单/订货单的工单。' },
-    FINANCE: { label: '财务', scopeHint: '财务角色只能查看已竣工、已结算、已结清或已关闭的保外工单；保内工单不产生收费，不在财务可见范围内。' },
+    FINANCE: { label: '财务', scopeHint: '财务角色只能查看已竣工、已报单、已结清或已关闭的保外工单；保内工单不产生收费，不在财务可见范围内。' },
     AUDITOR: { label: '监管员', scopeHint: '全量只读：工单合规确认与存档，全量留痕可回放。' },
     QUALITY_INSPECTOR: { label: '专职质检员', scopeHint: '终检签署、技术否决，独立把守交付质量；不参与自检与班组复检。' },
     ADMIN: { label: '管理员', scopeHint: '本站全部工单与配置。' }
@@ -27,15 +27,15 @@
   // 需要「看全局」的岗位开放：调度、财务、监管、质检、管理员。技师/报单员/库房
   // 各自只看单点数据，不进入报表中心。
   var ROLE_PAGES = {
-    REPORTER: ['dashboard', 'warranty', 'nonwarranty', 'warehouse', 'export'],
-    DISPATCHER: ['dashboard', 'report', 'warranty', 'nonwarranty', 'warehouse', 'engineers', 'export', 'orders', 'txns'],
-    TECHNICIAN: ['dashboard', 'warranty', 'nonwarranty', 'orders'],
+    REPORTER: ['dashboard', 'allorders', 'warranty', 'nonwarranty', 'warehouse', 'export'],
+    DISPATCHER: ['dashboard', 'report', 'allorders', 'warranty', 'nonwarranty', 'warehouse', 'engineers', 'export', 'orders', 'txns'],
+    TECHNICIAN: ['dashboard', 'allorders', 'warranty', 'nonwarranty', 'orders'],
     WAREHOUSE: ['dashboard', 'warehouse', 'orders', 'txns', 'oldparts', 'inventory'],
     PURCHASER: ['dashboard', 'warehouse', 'orders', 'txns', 'inventory'],
-    FINANCE: ['dashboard', 'report', 'nonwarranty', 'export'],
-    AUDITOR: ['dashboard', 'report', 'warranty', 'nonwarranty', 'warehouse', 'engineers', 'export', 'orders', 'txns', 'inventory', 'oldparts'],
-    QUALITY_INSPECTOR: ['dashboard', 'report', 'warranty', 'nonwarranty'],
-    ADMIN: ['dashboard', 'report', 'warranty', 'nonwarranty', 'warehouse', 'engineers', 'export', 'orders', 'txns', 'inventory', 'oldparts']
+    FINANCE: ['dashboard', 'report', 'allorders', 'nonwarranty', 'export'],
+    AUDITOR: ['dashboard', 'report', 'allorders', 'warranty', 'nonwarranty', 'warehouse', 'engineers', 'export', 'orders', 'txns', 'inventory', 'oldparts'],
+    QUALITY_INSPECTOR: ['dashboard', 'report', 'allorders', 'warranty', 'nonwarranty'],
+    ADMIN: ['dashboard', 'report', 'allorders', 'warranty', 'nonwarranty', 'warehouse', 'engineers', 'export', 'orders', 'txns', 'inventory', 'oldparts']
   };
 
   // 只读岗位：能看不能推动流转
@@ -49,12 +49,15 @@
   function visibleOrders(role, orders, actor, linkIndex) {
     var list = orders || [];
     if (role === 'TECHNICIAN') {
-      return list.filter(function (o) { return samePerson(o.engineer, actor && actor.name) || samePerson(o.repairEngineer, actor && actor.name); });
+      return list.filter(function (o) {
+        var names = [o.engineer, o.repairEngineer].concat(o.coEngineers || []);
+        return names.some(function (n) { return samePerson(n, actor && actor.name); });
+      });
     }
     if (role === 'FINANCE') {
       return list.filter(function (o) {
         var s = o.status;
-        var settled = s === '维修完成' || s === '待复检' || s === '待终检' || s === '已竣工' || s === '已结算' || s === '已结清' || s === '关闭工单';
+        var settled = s === '维修完成' || s === '待复检' || s === '待终检' || s === '已竣工' || s === '已报单' || s === '已结算' || s === '已结清' || s === '关闭工单';
         // 保内不产生收费
         return settled && o._type !== '保内' && o.warrantyType !== 'IN_WARRANTY';
       });
@@ -86,7 +89,7 @@
   // 用于身份切换下拉：台账里出现过的人名一定能被选中。
   // 过滤掉「无」「/」「-」等占位值与非姓名数值，以及被误填进姓名字段的状态词。
   var NAME_PLACEHOLDER = /^(无|没有|未知|待定|待分配|待派工|未署名|未指派|未分配|暂无|空|其他|其它|全部|合计|小计|总计|none|null|n\/a|na|-{1,}|\/{1,})$/i;
-  var NAME_NOT_PERSON = /^(终止|中止|结束|已完成|未完成|进行中|维修中|处理中|已取消|已作废|已关闭|关闭工单|已结算|已结清|已竣工|待复检|待终检|离职|在职|停用|启用|正常|异常|是|否|有|没有)$/;
+  var NAME_NOT_PERSON = /^(终止|中止|结束|已完成|未完成|进行中|维修中|处理中|已取消|已作废|已关闭|关闭工单|已报单|已结算|已结清|已竣工|待复检|待终检|离职|在职|停用|启用|正常|异常|是|否|有|没有)$/;
   function isRealName(v) {
     var n = normName(v);
     if (!n) return false;
@@ -171,46 +174,42 @@
   // ===== 3. 状态机（版本化模板）=====
   // transition: { action 动作标识, label 按钮文案, to 目标状态, roles 允许岗位, stage 质检阶段(可选) }
   var WN_FLOW = {
-    version: 'CETT-WN-FLOW-v2', effectiveAt: '2026-10-19',
-    states: ['未派工', '未开工', '在修', '待班组复检', '待质检终检', '驳回待重检', '已竣工', '已结算', '已结清', '已终止'],
+    version: 'CETT-WN-FLOW-v3', effectiveAt: '2026-11-19',
+    states: ['未派工', '已接单', '在修', '待质检终检', '驳回待重检', '已竣工', '已报单', '已结清', '已终止'],
     terminal: ['已结清', '已终止'],
     entry: '未派工',
     transitions: {
-      '未派工': [{ action: 'dispatch', label: '派单', to: '未开工', roles: ['DISPATCHER', 'ADMIN'] }],
-      '未开工': [{ action: 'start', label: '开工', to: '在修', roles: ['TECHNICIAN', 'DISPATCHER', 'ADMIN'] }],
-      '在修': [{ action: 'self_check', label: '申报竣工(技师自检)', to: '待班组复检', roles: ['TECHNICIAN', 'ADMIN'], stage: 'SELF' }],
-      '驳回待重检': [{ action: 'self_check', label: '重新申报竣工', to: '待班组复检', roles: ['TECHNICIAN', 'ADMIN'], stage: 'SELF' }],
-      '待班组复检': [
-        { action: 'team_review_pass', label: '班组复检通过', to: '待质检终检', roles: ['TECHNICIAN', 'DISPATCHER', 'ADMIN'], stage: 'TEAM' },
-        { action: 'reject', label: '驳回重检', to: '驳回待重检', roles: ['TECHNICIAN', 'QUALITY_INSPECTOR', 'ADMIN'], stage: 'TEAM' }
-      ],
+      '未派工': [{ action: 'dispatch', label: '派单', to: '已接单', roles: ['DISPATCHER', 'ADMIN'] }],
+      '已接单': [{ action: 'start', label: '开始维修', to: '在修', roles: ['TECHNICIAN', 'DISPATCHER', 'ADMIN'] }],
+      '在修': [{ action: 'self_check', label: '申报竣工(技师自检)', to: '待质检终检', roles: ['TECHNICIAN', 'ADMIN'], stage: 'SELF' }],
+      '驳回待重检': [{ action: 'self_check', label: '重新申报竣工', to: '待质检终检', roles: ['TECHNICIAN', 'ADMIN'], stage: 'SELF' }],
       '待质检终检': [
-        { action: 'final_pass', label: '终检通过', to: '已竣工', roles: ['QUALITY_INSPECTOR'], stage: 'FINAL' },
+        { action: 'final_pass', label: '终检通过', to: '已竣工', roles: ['QUALITY_INSPECTOR', 'ADMIN'], stage: 'FINAL' },
         { action: 'reject', label: '技术否决·驳回重检', to: '驳回待重检', roles: ['QUALITY_INSPECTOR', 'ADMIN'], stage: 'FINAL' }
       ],
-      '已竣工': [{ action: 'settle', label: '结算', to: '已结算', roles: ['REPORTER', 'ADMIN'] }],
-      // 补断链：原实现里 已结算→已结清 / →已终止 没有入口
-      '已结算': [{ action: 'clear', label: '结清确认', to: '已结清', roles: ['REPORTER', 'FINANCE', 'ADMIN'] }],
+      '已竣工': [{ action: 'settle', label: '报单', to: '已报单', roles: ['REPORTER', 'ADMIN'] }],
+      // 补断链：原实现里 已结算→已结清 / →已终止 没有入口；状态口径改为「已报单」
+      '已报单': [{ action: 'clear', label: '结清确认', to: '已结清', roles: ['REPORTER', 'FINANCE', 'ADMIN'] }],
       '__any__': [{ action: 'cancel', label: '终止工单', to: '已终止', roles: ['DISPATCHER', 'ADMIN'], requiresReason: true }]
     }
   };
 
   var NW_FLOW = {
-    version: 'CETT-NW-FLOW-v2', effectiveAt: '2026-10-19',
-    states: ['待客户确认', '报价确认', '在修', '待班组复检', '待质检终检', '驳回待重检', '维修完成', '已关单', '已终止'],
+    version: 'CETT-NW-FLOW-v3.1', effectiveAt: '2026-12-01',
+    states: ['待客户确认', '报价确认', '在修', '待质检终检', '驳回待重检', '维修完成', '已关单', '已终止'],
     terminal: ['已关单', '已终止'],
     entry: '待客户确认',
     transitions: {
-      '待客户确认': [{ action: 'quote_confirm', label: '客户确认报价', to: '报价确认', roles: ['REPORTER', 'DISPATCHER', 'ADMIN'] }],
-      '报价确认': [{ action: 'start', label: '开工', to: '在修', roles: ['TECHNICIAN', 'DISPATCHER', 'ADMIN'] }],
-      '在修': [{ action: 'self_check', label: '申报竣工(技师自检)', to: '待班组复检', roles: ['TECHNICIAN', 'ADMIN'], stage: 'SELF' }],
-      '驳回待重检': [{ action: 'self_check', label: '重新申报竣工', to: '待班组复检', roles: ['TECHNICIAN', 'ADMIN'], stage: 'SELF' }],
-      '待班组复检': [
-        { action: 'team_review_pass', label: '班组复检通过', to: '待质检终检', roles: ['TECHNICIAN', 'DISPATCHER', 'ADMIN'], stage: 'TEAM' },
-        { action: 'reject', label: '驳回重检', to: '驳回待重检', roles: ['TECHNICIAN', 'QUALITY_INSPECTOR', 'ADMIN'], stage: 'TEAM' }
+      '待客户确认': [
+        { action: 'quote_confirm', label: '客户确认报价', to: '报价确认', roles: ['REPORTER', 'DISPATCHER', 'ADMIN'] },
+        // 待分类转保外：确认无需报价时，中台可直接指定工程师并派工维修，跳过报价环节
+        { action: 'skip_quote', label: '跳过报价直接派工', to: '在修', roles: ['DISPATCHER', 'ADMIN'], requiresEngineer: true }
       ],
+      '报价确认': [{ action: 'start', label: '开工', to: '在修', roles: ['TECHNICIAN', 'DISPATCHER', 'ADMIN'] }],
+      '在修': [{ action: 'self_check', label: '申报竣工(技师自检)', to: '待质检终检', roles: ['TECHNICIAN', 'ADMIN'], stage: 'SELF' }],
+      '驳回待重检': [{ action: 'self_check', label: '重新申报竣工', to: '待质检终检', roles: ['TECHNICIAN', 'ADMIN'], stage: 'SELF' }],
       '待质检终检': [
-        { action: 'final_pass', label: '终检通过', to: '维修完成', roles: ['QUALITY_INSPECTOR'], stage: 'FINAL' },
+        { action: 'final_pass', label: '终检通过', to: '维修完成', roles: ['QUALITY_INSPECTOR', 'ADMIN'], stage: 'FINAL' },
         { action: 'reject', label: '技术否决·驳回重检', to: '驳回待重检', roles: ['QUALITY_INSPECTOR', 'ADMIN'], stage: 'FINAL' }
       ],
       '维修完成': [{ action: 'close', label: '关闭工单', to: '已关单', roles: ['REPORTER', 'FINANCE', 'ADMIN'] }],
@@ -266,17 +265,74 @@
     });
   }
 
-  // 历史数据（旧状态口径）归一到新状态机，保证不丢单
+  // 历史数据（派工内控表旧状态口径）归一到新状态机，保证不丢单。
+  // 导入表里的「维修中-等反馈/等配件/在修中」都属「在修」，等待原因单独放 repairSubStatus。
   var LEGACY_STATUS = {
-    WN: { '关闭工单': '已结清' },
-    NW: { '关闭工单': '已关单' }
+    WN: {
+      '关闭工单': '已结清',
+      '已结算': '已报单',
+      '待派工': '未派工',
+      '待开始': '已接单',
+      '未开工': '已接单',
+      '维修中': '在修',
+      '维修中-在修中': '在修',
+      '维修中-等反馈': '在修',
+      '维修中-待反馈': '在修',
+      '维修中-等客户反馈': '在修',
+      '维修中-等配件': '在修',
+      '维修中-待配件': '在修',
+      '维修中-再次上门': '在修',
+      '已完工': '已竣工',
+      '终止': '已终止',
+      '移交': '已终止',
+      '待班组复检': '待质检终检',
+      '待复检': '待质检终检',
+      '驳回待复检': '驳回待重检'
+    },
+    NW: {
+      '关闭工单': '已关单',
+      '待派工': '待客户确认',
+      '待开始': '报价确认',
+      '未开工': '报价确认',
+      '维修中': '在修',
+      '维修中-在修中': '在修',
+      '维修中-等反馈': '在修',
+      '维修中-待反馈': '在修',
+      '维修中-等客户反馈': '在修',
+      '维修中-等配件': '在修',
+      '维修中-待配件': '在修',
+      '维修中-再次上门': '在修',
+      '已完工': '维修完成',
+      '已报单': '已关单',
+      '终止': '已终止',
+      '移交': '已终止',
+      '待班组复检': '待质检终检',
+      '待复检': '待质检终检',
+      '驳回待复检': '驳回待重检'
+    }
   };
+
+  // 少量历史状态字段里混入了 U+FFFD 坏字（如「已□清」「□关单」）。
+  // 只按仍能识别的关键词还原，拿不准就原样返回，交给异常治理，不瞎猜。
+  function repairStatusText(v) {
+    var s = String(v == null ? '' : v).trim();
+    if (s.indexOf('\ufffd') < 0) return s;
+    if (/结|清/.test(s)) return '已结清';
+    if (/终|止/.test(s)) return '已终止';
+    if (/关|单/.test(s)) return '已关单';
+    if (/报/.test(s)) return '已报单';
+    if (/修/.test(s)) return '在修';
+    if (/完|工/.test(s)) return '已完工';
+    return s;
+  }
+
   function normalizeStatus(kind, status) {
     var flow = FLOWS[kind];
-    if (!status || !flow) return status || (flow ? flow.entry : status);
-    if (flow.states.indexOf(status) >= 0) return status;
-    var m = (LEGACY_STATUS[kind] || {})[status];
-    return m || status; // 认不出的状态原样保留，交给异常治理，不静默改写
+    var s = repairStatusText(status);
+    if (!s || !flow) return s || (flow ? flow.entry : s);
+    if (flow.states.indexOf(s) >= 0) return s;
+    var m = (LEGACY_STATUS[kind] || {})[s];
+    return m || s; // 认不出的状态原样保留，交给异常治理，不静默改写
   }
 
   function isKnownStatus(kind, status) {
@@ -299,7 +355,7 @@
     }
     var from = normalizeStatus(order._flowKind || 'WN', order.status);
     if (t.requiresReason && !(payload && payload.reason)) return { ok: false, error: '该操作必须填写原因' };
-    if (t.action === 'dispatch' && !(payload && payload.engineer)) return { ok: false, error: '派单必须指定责任工程师' };
+    if ((t.requiresEngineer || t.action === 'dispatch') && !(payload && payload.engineer)) return { ok: false, error: '派单必须指定责任工程师' };
 
     var rid = payload && payload.requestId;
     if (rid && Array.isArray(order.audit) && order.audit.some(function (a) { return a.requestId === rid; })) {
@@ -329,6 +385,9 @@
     }
 
     order.status = t.to;
+    // 每次真实流转后清掉导入时的旧状态文案，避免状态列显示「已完工/待派工」、
+    // 操作列却按当前「在修」给按钮的错位（本次线上问题根因）。
+    if (order.statusRaw) delete order.statusRaw;
     stampQc(order, t, actor, payload);
     if (kind === 'OLDPART' && t.action === 'receive') order.receivedBy = actor && actor.name;
     appendAudit(order, { action: t.action, from: from, to: t.to, actor: actor, note: payload && payload.note, reason: payload && payload.reason, requestId: rid });
@@ -336,7 +395,8 @@
   }
 
   // 责任分离：同一人不能在同一工单上兼任自检与复检/终检
-  var STAGE_PRECEDENCE = { SELF: ['self'], TEAM: ['self', 'team'], FINAL: ['self', 'team'] };
+  // 单次质检：终检只需与技师自检异人，不再经过班组复检
+  var STAGE_PRECEDENCE = { SELF: ['self'], TEAM: ['self', 'team'], FINAL: ['self'] };
   function assertDistinctActor(order, stage, actor) {
     var prev = STAGE_PRECEDENCE[stage] || [];
     var qc = (order && order.qc) || {};
@@ -428,12 +488,28 @@
       };
     } catch (e) { return { extra: [], hidden: [] }; }
   }
+  // 名单变更钩子：页面用它把人员名单同步到公共副本（跨设备共享）。
+  var nameBookChangeHooks = [];
+  function onNameBookChange(fn) {
+    if (typeof fn === 'function') nameBookChangeHooks.push(fn);
+    return function () {
+      var i = nameBookChangeHooks.indexOf(fn);
+      if (i >= 0) nameBookChangeHooks.splice(i, 1);
+    };
+  }
+  function fireNameBookChange() {
+    nameBookChangeHooks.slice().forEach(function (fn) {
+      try { fn(); } catch (e) {}
+    });
+  }
+
   function setNameBook(book, storage) {
     var b = {
       extra: ((book && book.extra) || []).filter(isRealName),
       hidden: ((book && book.hidden) || []).map(normName).filter(Boolean)
     };
     try { (storage || root.localStorage).setItem(NAMEBOOK_KEY, JSON.stringify(b)); } catch (e) {}
+    fireNameBookChange();
     return b;
   }
   // 最终名单 = 台账提取 ∪ 手动补充 − 手动隐藏
@@ -478,12 +554,13 @@
     roleLabel: roleLabel, canPage: canPage, isReadonly: isReadonly, visibleOrders: visibleOrders,
     validateQC: validateQC, allowedTransitions: allowedTransitions, actionable: actionable,
     applyTransition: applyTransition, isActive: isActive, normalizeStatus: normalizeStatus,
-    isKnownStatus: isKnownStatus,
+    repairStatusText: repairStatusText, isKnownStatus: isKnownStatus,
     appendAudit: appendAudit, newRequestId: newRequestId, assertDistinctActor: assertDistinctActor,
     nwMatchKey: nwMatchKey, wnMatchKey: wnMatchKey, mergeImport: mergeImport,
     getIdentity: getIdentity, setIdentity: setIdentity, flowOf: flowOf,
     normName: normName, samePerson: samePerson, isRealName: isRealName,
     collectNames: collectNames, getNameBook: getNameBook, setNameBook: setNameBook,
+    onNameBookChange: onNameBookChange,
     nameRoster: nameRoster
   };
 

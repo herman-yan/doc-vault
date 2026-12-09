@@ -465,6 +465,22 @@ function afEnsureNwIds(data) {
   return data;
 }
 
+// 存量台账修复：把旧状态/坏字状态归一到当前状态机，并把「维修中-等反馈/等配件」
+// 还原成等待子状态。只修流程字段，不动客户、工程师、金额等业务数据。
+function afRepairStatusFacts(data) {
+  ['warrantyOrders', 'nonWarrantyOrders'].forEach(k => {
+    const kind = k === 'warrantyOrders' ? 'WN' : 'NW';
+    ((data && data[k]) || []).forEach(o => {
+      if (!o || typeof o !== 'object') return;
+      const norm = AFG.normalizeStatus(kind, o.status || '');
+      if (norm && norm !== o.status) o.status = norm;
+      // 保留正常的导入原状态供追溯；坏字原文没有追溯价值，清掉避免误展示。
+      if (o.statusRaw && String(o.statusRaw).indexOf('\ufffd') >= 0) delete o.statusRaw;
+    });
+  });
+  return data;
+}
+
 function loadData() {
   try {
     const d = JSON.parse(localStorage.getItem(STORAGE_KEY));
@@ -474,10 +490,10 @@ function loadData() {
         DATA_STALE = true;
         return getDefaultData();
       }
-      return afEnsureNwIds({ ...getDefaultData(), ...d });
+      return afRepairStatusFacts(afEnsureNwIds({ ...getDefaultData(), ...d }));
     }
   } catch(e) {}
-  return getDefaultData();
+  return afRepairStatusFacts(getDefaultData());
 }
 
 // ===== 跨设备共享同步 =====
@@ -902,6 +918,8 @@ function afAssignIncomingStatus(kind, o, raw) {
   const n = afNormalizeIncoming(kind, raw);
   o.status = n.status;
   if (n.raw) o.statusRaw = n.raw;
+  const sub = afRepairSubFromLegacy(raw);
+  if (sub) o.repairSubStatus = sub;
   if (n.unknown) AFG.appendAudit(o, { action: 'import', to: n.status, actor: ME, note: '导入状态「' + n.raw + '」不在流转模板 ' + AFG.flowOf(kind).version + ' 内，已退回入口态，需人工确认后续流转' });
   return n;
 }
@@ -922,17 +940,38 @@ function afNormRepairSub(v) {
   if (REPAIR_SUB_ALIAS[v] !== undefined) return REPAIR_SUB_ALIAS[v];
   return REPAIR_SUBSTATES.indexOf(v) >= 0 ? v : '';
 }
+// 派工内控表的原始文案（维修中-等反馈 / 等配件 / 在修中）转成等待子状态。
+// 主状态仍统一落「在修」，避免每张表各写一套状态导致筛选和按钮对不上。
+const REPAIR_SUB_FROM_LEGACY = [
+  [/再次上门|二次上门/, '等待再次上门'],
+  [/等配件|待配件/, '等待配件到货'],
+  [/等反馈|待反馈|等客户反馈/, '等待客户反馈']
+];
+function afRepairSubFromLegacy(raw) {
+  const s = String(raw || '');
+  if (!s) return '';
+  for (const [re, sub] of REPAIR_SUB_FROM_LEGACY) if (re.test(s)) return sub;
+  return '';
+}
+function afRepairSubOf(o) {
+  const cur = afNormRepairSub(o && o.repairSubStatus);
+  return cur || afRepairSubFromLegacy(o && o.statusRaw);
+}
 
-// 状态展示文案：保留台账/导入时的原状态名；底层流转仍按 AFG 归一后的状态执行。
-// 例如原「已报单」「已完工」直接显示原名，不再额外显示「原「…」」提示。
+// 状态展示口径：以当前流程状态为准，导出表里的原始文案只用于还原等待子状态。
+// 旧实现直接展示 statusRaw，导致流转到「在修」后仍显示「待派工/已完工」，
+// 状态列与操作列（申报竣工）互相矛盾。这里统一按状态机出文案。
 function afStatusText(kind, o) {
   const norm = AFG.normalizeStatus(kind, o && o.status);
-  const sub = afNormRepairSub(o && o.repairSubStatus);
-  const raw = (o && (o.statusRaw || o.status)) || norm;
-  // 业务展示统一称「未开工」；底层仍沿用原状态机，开始维修按钮与权限不变。
   if (norm === '已接单' || norm === '报价确认') return '未开工';
-  if (norm === '在修' && sub) return raw + ' · ' + sub;
-  return raw;
+  if (norm === '在修') {
+    const sub = afRepairSubOf(o);
+    return sub ? '在修 · ' + sub : '在修';
+  }
+  if (norm === '已竣工' || norm === '维修完成') return '已完工';
+  if (norm === '已关单') return '已关单';
+  if (norm === '已终止') return '已终止';
+  return norm || (o && o.statusRaw) || '';
 }
 
 function afStatusLegacyTag(kind, o) {
@@ -1015,13 +1054,12 @@ function afSetWaitState(kind, id, value) {
   }
   const sub = afNormRepairSub(value);
   if (value && !sub) { showUploadStatus('等待状态不在可选范围内', 'error'); return; }
-  const oldSub = afNormRepairSub(o.repairSubStatus);
-  const from = afDisplayStatus({ kind: kind, o: o }) + (oldSub ? ' · ' + oldSub : '');
+  const from = afDisplayStatus({ kind: kind, o: o });
   if (sub) o.repairSubStatus = sub;
   else delete o.repairSubStatus;
   o.statusEditedAt = new Date().toISOString();
   o.statusEditor = ME.name;
-  const after = afDisplayStatus({ kind: kind, o: o }) + (sub ? ' · ' + sub : '');
+  const after = afDisplayStatus({ kind: kind, o: o });
   AFG.appendAudit(o, { action: 'wait_state', from: from, to: after, actor: ME, note: sub ? '设置等待状态' : '取消等待状态' });
   saveData(APP);
   closeModal();
@@ -1289,7 +1327,7 @@ function afOpenAction(kind, id, action) {
     <div class="modal-header"><div class="modal-title">${afEsc(t.label)} - ${afEsc(o.id)}</div>
       <button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div class="modal-body">
-      <div class="qc-fact">当前状态：<b>${afEsc(o.status)}</b> → 目标状态：<b>${afEsc(t.to)}</b>　操作人：${afEsc(ME.name)}（${afEsc(AFG.roleLabel(ME.role))}）</div>
+      <div class="qc-fact">当前状态：<b>${afEsc(afStatusText(kind, o))}</b> → 目标状态：<b>${afEsc(afStatusText(kind, { status: t.to }))}</b>　操作人：${afEsc(ME.name)}（${afEsc(AFG.roleLabel(ME.role))}）</div>
       ${body}
       <div class="form-group full" style="margin-top:10px"><label class="form-label">备注（可选）</label>
         <textarea class="form-textarea" id="af_note" rows="2"></textarea></div>
@@ -1605,7 +1643,7 @@ function openEngineerNote(kind, id) {
   showModal(`
     <div class="modal-header"><div class="modal-title">工程师备注 - ${afEsc(o.id)}</div><button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div class="modal-body">
-      <div class="qc-fact">当前状态：<b>${afEsc(o.status)}</b>。此处填写尚未完工工序、待料、下一步计划等，供后续接手人查看。</div>
+      <div class="qc-fact">当前状态：<b>${afEsc(afStatusText(kind, o))}</b>。此处填写尚未完工工序、待料、下一步计划等，供后续接手人查看。</div>
       <div class="form-group full" style="margin-top:10px">
         <label class="form-label">工程师备注</label>
         <textarea class="form-textarea" id="eng_note_text" rows="5" placeholder="例如：电池包已拆检，等待 BMS 备件；剩余均衡工序未完成">${afEsc(o.engineerProgressNote || '')}</textarea>
@@ -1638,16 +1676,17 @@ function afActionButtons(kind, o) {
   }
   const extra = [];
   const id = afEsc(o.id);
+  const st = AFG.normalizeStatus(kind, o && o.status);
   // 辅助动作：工程师接单后即可记录待料/工序进度，不必等到开工；管理员同样可代填。
-  if (['已接单', '在修'].indexOf(o.status) >= 0 && !AFG.isReadonly(ME.role) &&
+  if (['已接单', '在修'].indexOf(st) >= 0 && !AFG.isReadonly(ME.role) &&
       ['TECHNICIAN', 'DISPATCHER', 'ADMIN'].indexOf(ME.role) >= 0) {
     extra.push({ label: '工程师备注', onclick: `openEngineerNote('${kind}','${id}')`, tone: '' });
   }
   // 等待放在「工程师备注」之后、「申请协同」之前
-  if (AFG.normalizeStatus(kind, o.status) === '在修' && afCanEditStatus(kind, o)) {
+  if (st === '在修' && afCanEditStatus(kind, o)) {
     extra.push({ label: '等待', onclick: `openWaitDialog('${kind}','${id}')`, tone: '' });
   }
-  if (['已接单', '在修'].indexOf(o.status) >= 0 && !AFG.isReadonly(ME.role) &&
+  if (['已接单', '在修'].indexOf(st) >= 0 && !AFG.isReadonly(ME.role) &&
       ['TECHNICIAN', 'ADMIN'].indexOf(ME.role) >= 0 && afEngineerNames(kind, o).length) {
     extra.push({ label: '申请协同', onclick: `openTransferRequest('${kind}','${id}')`, tone: '' });
   }
@@ -1770,10 +1809,10 @@ function renderDashboard() {
   const nw = afNonWarranty();
   const wnActive = wn.filter(o => AFG.isActive('WN', o.status));
   const nwActive = nw.filter(o => AFG.isActive('NW', o.status));
-  const wnUnassigned = wn.filter(o => o.status === '未派工').length;
-  const nwPending = nw.filter(o => o.status === '待客户确认').length;
-  const wnInProgress = wn.filter(o => ['在修','已竣工'].includes(o.status)).length;
-  const nwInProgress = nw.filter(o => o.status === '维修完成').length;
+  const wnUnassigned = wn.filter(o => AFG.normalizeStatus('WN', o.status) === '未派工').length;
+  const nwPending = nw.filter(o => AFG.normalizeStatus('NW', o.status) === '待客户确认').length;
+  const wnInProgress = wn.filter(o => ['在修','已竣工'].includes(AFG.normalizeStatus('WN', o.status))).length;
+  const nwInProgress = nw.filter(o => AFG.normalizeStatus('NW', o.status) === '维修完成').length;
   const totalRevenue = nw.reduce((s, o) => s + (parseFloat(o.receivedAmount) || 0), 0);
   const wnRevenue = wn.reduce((s, o) => s + (parseFloat(o.totalFee) || 0), 0);
 
@@ -1832,11 +1871,11 @@ function renderDashboard() {
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
       <div class="card">
         <div class="card-title">🔧 保内工单状态分布</div>
-        ${renderStatusChart(wn, ['未派工','已接单','在修','已竣工','已报单','已结清','已终止'])}
+        ${renderStatusChart(wn, 'WN')}
       </div>
       <div class="card">
         <div class="card-title">🔩 保外工单状态分布</div>
-        ${renderStatusChart(nw, ['待客户确认','维修完成','关闭工单'])}
+        ${renderStatusChart(nw, 'NW')}
       </div>
     </div>
     <div class="card" style="margin-top:20px">
@@ -1905,8 +1944,9 @@ function renderImportPanel() {
     </div>`;
 }
 
-function renderStatusChart(orders, statuses) {
-  const counts = statuses.map(s => orders.filter(o => o.status === s).length);
+function renderStatusChart(orders, kind) {
+  const statuses = AFG.flowOf(kind).states.slice();
+  const counts = statuses.map(s => orders.filter(o => AFG.normalizeStatus(kind, o.status) === s).length);
   const max = Math.max(...counts, 1);
   const colors = ['#64748b','#94a3b8','#3b82f6','#22c55e','#16a34a','#15803d','#dc2626'];
   return `<div style="display:flex;flex-direction:column;gap:8px">
@@ -1936,10 +1976,9 @@ function afAllOrders() {
   return list;
 }
 
-// 筛选与状态选项统一按当前口径；已派工但尚未开工统一显示「未开工」。
+// 筛选、看板、提醒与状态列共用同一口径，避免下拉选项是「在修」而表格显示旧文案。
 function afDisplayStatus(x) {
-  const status = x.kind === 'U' ? afUnclassifiedStatus(x.o) : AFG.normalizeStatus(x.kind, x.o.status);
-  return status === '已接单' || status === '报价确认' ? '未开工' : status;
+  return x.kind === 'U' ? afUnclassifiedStatus(x.o) : afStatusText(x.kind, x.o);
 }
 
 function afCategoryBadge(cat) {
@@ -2020,7 +2059,7 @@ function renderUnassigned(list) {
         <div style="font-size:12px;color:var(--text-secondary)">${afEsc(x.o.customerName || x.o.signedCustomer || '—')} · ${afEsc(x.o.barcode || x.o.vehicleInfo || x.o.plateNumber || '—')}</div>
         ${note ? `<div style="font-size:12px;margin-top:5px;padding:5px 7px;background:#f8fafc;border-radius:5px;color:var(--text-secondary)">${noteLabel}：${afEsc(note)}</div>` : ''}
         <div style="font-size:12px;margin-top:6px;display:flex;gap:6px;align-items:center">
-          <span style="color:var(--text-secondary)">${afEsc(x.o.status || '待处理')}</span>
+          <span style="color:var(--text-secondary)">${afEsc(afDisplayStatus(x))}</span>
           ${AFG.isReadonly(ME.role) ? '' : `<button class="btn btn-sm btn-outline" onclick="${x.kind === 'WN' ? `afOpenAction('WN','${afEsc(x.o.id)}','dispatch')` : `viewNonWarranty('${afEsc(x.o.id)}')`}">${x.kind === 'WN' ? '派单' : '查看'}</button>`}
         </div>
       </div>`;
@@ -2537,7 +2576,7 @@ function searchWarranty(text) { wnSearchText = text; applyWarrantyFilter(); }
 
 function applyWarrantyFilter() {
   let filtered = afWarranty();
-  if(wnFilterStatus) filtered = filtered.filter(o => o.status === wnFilterStatus);
+  if(wnFilterStatus) filtered = filtered.filter(o => AFG.normalizeStatus('WN', o.status) === wnFilterStatus);
   if(wnFilterEngineer) filtered = filtered.filter(o => o.engineer === wnFilterEngineer);
   if(wnFilterTime) filtered = filtered.filter(o => isInPeriod(o.registerDate, wnFilterTime));
   if(wnSearchText) {
@@ -2631,7 +2670,7 @@ function searchNonWarranty(text) { nwSearchText = text; applyNonWarrantyFilter()
 
 function applyNonWarrantyFilter() {
   let filtered = afNonWarranty();
-  if(nwFilterStatus) filtered = filtered.filter(o => o.status === nwFilterStatus);
+  if(nwFilterStatus) filtered = filtered.filter(o => AFG.normalizeStatus('NW', o.status) === nwFilterStatus);
   if(nwFilterEngineer) filtered = filtered.filter(o => o.repairEngineer === nwFilterEngineer);
   if(nwFilterProject) filtered = filtered.filter(o => o.projectType === nwFilterProject);
   if(nwFilterTime) filtered = filtered.filter(o => isInPeriod(o.requestDate, nwFilterTime));
@@ -3909,10 +3948,10 @@ function renderEngineers() {
         <thead><tr><th>工程师</th><th>保内在修</th><th>保内已竣工</th><th>保外维修中</th><th>保外已完成</th><th>本月产值</th><th>操作</th></tr></thead>
         <tbody>
           ${afEngineerPool().map(e => {
-            const wnActive = APP.warrantyOrders.filter(o => o.engineer===e && ['已接单','在修'].includes(o.status)).length;
-            const wnDone = APP.warrantyOrders.filter(o => o.engineer===e && ['已竣工','已报单','已结算','已结清'].includes(o.status)).length;
-            const nwActive = APP.nonWarrantyOrders.filter(o => o.repairEngineer===e && o.status==='待客户确认').length;
-            const nwDone = APP.nonWarrantyOrders.filter(o => o.repairEngineer===e && o.status==='维修完成').length;
+            const wnActive = APP.warrantyOrders.filter(o => o.engineer===e && ['已接单','在修'].includes(AFG.normalizeStatus('WN', o.status))).length;
+            const wnDone = APP.warrantyOrders.filter(o => o.engineer===e && ['已竣工','已报单','已结清'].includes(AFG.normalizeStatus('WN', o.status))).length;
+            const nwActive = APP.nonWarrantyOrders.filter(o => o.repairEngineer===e && AFG.normalizeStatus('NW', o.status)==='待客户确认').length;
+            const nwDone = APP.nonWarrantyOrders.filter(o => o.repairEngineer===e && AFG.normalizeStatus('NW', o.status)==='维修完成').length;
             const output = APP.warrantyOrders.filter(o => o.engineer===e).reduce((s,o) => s + (parseFloat(o.engineerOutput)||0), 0);
             return `<tr>
               <td style="font-weight:600">${e}</td>
@@ -3991,10 +4030,10 @@ function exportCSV(type) {
   let headers, rows;
   if(type === 'warranty') {
     headers = ['编号','登记日期','客户名称','联系人','车辆信息','故障描述','维修类型','工单类型','状态','责任工程师','开工时间','完工日期','GSS工单号','是否申领物料','报单员','GSS总费用','总费用','备注'];
-    rows = APP.warrantyOrders.map(o => [o.id,o.registerDate,o.customerName,o.contact,o.vehicleInfo,o.faultDesc,o.repairType,o.orderType,o.status,o.engineer,o.startDate,o.completeDate,o.gssOrderNo,o.needMaterial==='1'?'是':'否',o.reporter,o.gssFee,o.totalFee,o.platformNote]);
+    rows = APP.warrantyOrders.map(o => [o.id,o.registerDate,o.customerName,o.contact,o.vehicleInfo,o.faultDesc,o.repairType,o.orderType,afDisplayStatus({kind:'WN',o:o}),o.engineer,o.startDate,o.completeDate,o.gssOrderNo,o.needMaterial==='1'?'是':'否',o.reporter,o.gssFee,o.totalFee,o.platformNote]);
   } else if(type === 'nonwarranty') {
     headers = ['编号','城市','车牌号','签约客户','产品类型','项目类型','维修状态','维修工程师','报价总金额','已回款','未回款','毛利润','毛利率','付款状态','备注'];
-    rows = APP.nonWarrantyOrders.map(o => [o.id||o.seq||o.orderNo,o.city,o.plateNumber,o.signedCustomer,o.productType,o.projectType,o.status,o.repairEngineer,o.quoteTotal,o.receivedAmount,o.unreceivedAmount,o.grossProfit,o.grossMargin,o.paymentStatus,o.remark]);
+    rows = APP.nonWarrantyOrders.map(o => [o.id||o.seq||o.orderNo,o.city,o.plateNumber,o.signedCustomer,o.productType,o.projectType,afDisplayStatus({kind:'NW',o:o}),o.repairEngineer,o.quoteTotal,o.receivedAmount,o.unreceivedAmount,o.grossProfit,o.grossMargin,o.paymentStatus,o.remark]);
   } else {
     headers = ['登记编号','关联工单','类型','物料','数量','申领日期','领用日期','旧件接收','旧件返厂','备注'];
     rows = APP.warehouseLogs.map(l => [l.id,l.relatedOrder,l.type,l.material,l.quantity,l.applyDate,l.receiveDate,l.oldPartReceive,l.oldPartReturn,l.note]);
