@@ -195,6 +195,23 @@ const find = (T, kind, id) => (kind === 'WN' ? T.APP.warrantyOrders : T.APP.nonW
   ok('模板认不出的状态也按原名展示，不再提示待确认', T.afStatusPill('WN', { status: '已完工??' }).indexOf('已完工??') >= 0 && T.afStatusPill('WN', { status: '已完工??' }).indexOf('状态待确认') < 0);
   ok('徽标转义状态值，不把表格内容当 HTML 注入', T.afStatusPill('WN', { status: '<img src=x onerror=alert(1)>' }).indexOf('<img') < 0);
 
+  group('乱码状态自愈');
+  const garbledData = Object.assign({}, seedData, {
+    warrantyOrders: [{
+      id: 'BAD-001', registerDate: '2026-12-09', customerName: '乱码核对', status: '已\ufffd\ufffd单',
+      statusRaw: '维\ufffd\ufffd中-等反馈', engineer: '王超杰',
+      faultDesc: '工单类\ufffd\ufffd\ufffd\ufffd\ufffd批改更换整包',
+      platformNote: '11.20上门车未进\ufffd\ufffd，11.20王效祖移交给赵唯',
+      audit: [{ action: 'dispatch', to: '已接单', actor: '赵轩' }]
+    }]
+  });
+  const garbled = loadPage('work-order/index.html', Object.assign({
+    storage: { station_mgmt_data: garbledData, af_identity: seed.af_identity }
+  }, HANDLES));
+  ok('装载时按审计链把「已□□单」还原为已接单，不误判成已关单', garbled.T.APP.warrantyOrders[0].status === '已接单', garbled.T.APP.warrantyOrders[0].status);
+  ok('坏字导入原状态也按状态机还原', garbled.T.APP.warrantyOrders[0].statusRaw === '在修', garbled.T.APP.warrantyOrders[0].statusRaw);
+  ok('可确定的固定短语坏字一并还原', garbled.T.APP.warrantyOrders[0].faultDesc === '工单类型：批改更换整包' && garbled.T.APP.warrantyOrders[0].platformNote === '11.20上门车未进站，11.20王效祖移交给赵唯');
+
   console.log('');
   process.exit(report('work-order 页面') ? 1 : 0);
 })().catch(e => { console.error('测试异常：', (e && e.stack) || e); process.exit(1); });

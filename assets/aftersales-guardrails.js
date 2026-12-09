@@ -312,23 +312,37 @@
     }
   };
 
-  // 少量历史状态字段里混入了 U+FFFD 坏字（如「已□清」「□关单」）。
-  // 只按仍能识别的关键词还原，拿不准就原样返回，交给异常治理，不瞎猜。
-  function repairStatusText(v) {
+  // 少量历史状态字段里混入了 U+FFFD 坏字（如「已□清」「已□□单」「维□中-等反馈」）。
+  // 还原顺序：① 流转留痕里最后一条可信的 to；② 按保内/保外终态口径 + 关键词。
+  // 不能只按「单」判成已关单：保内的「已□单」实际是派单后的「已接单」。
+  function repairStatusText(v, kind, order) {
     var s = String(v == null ? '' : v).trim();
     if (s.indexOf('\ufffd') < 0) return s;
+    // 1. 审计链是同一条工单自己的事实，优先级高于关键词猜测
+    if (order && Array.isArray(order.audit)) {
+      for (var i = order.audit.length - 1; i >= 0; i--) {
+        var to = String((order.audit[i] || {}).to || '').trim();
+        if (!to || to.indexOf('\ufffd') >= 0) continue;
+        var f = FLOWS[kind];
+        if (f && f.states.indexOf(to) >= 0) return to;
+      }
+    }
+    // 2. 关键词还原；保内/保外终态名不同，必须按类型区分
     if (/结|清/.test(s)) return '已结清';
     if (/终|止/.test(s)) return '已终止';
-    if (/关|单/.test(s)) return '已关单';
-    if (/报/.test(s)) return '已报单';
+    if (/反馈|等配|再次|维.*中/.test(s)) return '在修';
+    if (/报/.test(s)) return kind === 'WN' ? '已报单' : '已关单';
+    if (/关/.test(s)) return kind === 'WN' ? '已结清' : '已关单';
+    if (/单/.test(s)) return kind === 'NW' ? '已关单' : '已接单';
     if (/修/.test(s)) return '在修';
-    if (/完|工/.test(s)) return '已完工';
-    return s;
+    if (/完|工/.test(s)) return kind === 'WN' ? '已竣工' : '维修完成';
+    if (/派/.test(s)) return kind === 'WN' ? '未派工' : '待客户确认';
+    return s; // 拿不准原样返回，交给异常治理，不瞎猜
   }
 
   function normalizeStatus(kind, status) {
     var flow = FLOWS[kind];
-    var s = repairStatusText(status);
+    var s = repairStatusText(status, kind);
     if (!s || !flow) return s || (flow ? flow.entry : s);
     if (flow.states.indexOf(s) >= 0) return s;
     var m = (LEGACY_STATUS[kind] || {})[s];

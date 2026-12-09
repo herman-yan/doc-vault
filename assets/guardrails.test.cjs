@@ -41,6 +41,9 @@ ok('报单->已报单', A.applyTransition(o, A.allowedTransitions('WN', '已竣�
 ok('旧状态已结算归一为已报单', A.normalizeStatus('WN', '已结算') === '已报单');
 ok('内控表状态「待派工/维修中-等反馈/已完工」全部归一', A.normalizeStatus('WN', '待派工') === '未派工' && A.normalizeStatus('NW', '维修中-等反馈') === '在修' && A.normalizeStatus('WN', '已完工') === '已竣工' && A.normalizeStatus('NW', '已完工') === '维修完成');
 ok('U+FFFD 坏字状态按关键词安全还原', A.normalizeStatus('WN', '已\ufffd清') === '已结清' && A.normalizeStatus('NW', '\ufffd关单') === '已关单');
+ok('坏字「已□□单」按审计链还原：保内=已接单、保外=已关单', A.repairStatusText('已\ufffd\ufffd单', 'WN', { audit: [{ to: '已接单' }] }) === '已接单' && A.repairStatusText('已\ufffd\ufffd单', 'NW', { audit: [{ to: '已接单' }] }) === '已关单');
+ok('坏字「维□□中-等反馈」还原为在修', A.normalizeStatus('WN', '维\ufffd\ufffd中-等反馈') === '在修' && A.normalizeStatus('NW', '维\ufffd中-等反馈') === '在修');
+ok('无审计的保内「已□□单」不误判为已关单', A.normalizeStatus('WN', '已\ufffd\ufffd单') === '已接单');
 ok('补上的结清->已结清', A.applyTransition(o, A.allowedTransitions('WN', '已报单')[0], rep, {}).ok);
 ok('终态无终止入口', A.allowedTransitions('WN', '已结清').length === 0);
 ok('审计链完整 6 步（派单/开工/自检/终检/报单/结清）', o.audit.length === 6, 'got ' + o.audit.length);

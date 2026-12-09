@@ -465,17 +465,44 @@ function afEnsureNwIds(data) {
   return data;
 }
 
+// 少量历史文本因 UTF-8 解码失败混入 U+FFFD；只还原能从上下文确定的固定短语，
+// 其余原文保留，避免凭猜测改写客户/故障描述。
+const AF_TEXT_REPAIRS = [
+  [/^工单类\ufffd+批改更换整包/, '工单类型：批改更换整包'],
+  [/上门车未进\ufffd+/, '上门车未进站'],
+  [/^X90项\ufffd+两台车刷软件$/, 'X90项目两台车刷软件']
+];
+function afRepairGarbledText(v) {
+  if (typeof v !== 'string' || v.indexOf('\ufffd') < 0) return v;
+  let out = v;
+  AF_TEXT_REPAIRS.forEach(([re, to]) => { out = out.replace(re, to); });
+  return out;
+}
+
 // 存量台账修复：把旧状态/坏字状态归一到当前状态机，并把「维修中-等反馈/等配件」
-// 还原成等待子状态。只修流程字段，不动客户、工程师、金额等业务数据。
+// 还原成等待子状态。只修流程字段与可确定的坏字短语，不动金额、客户主数据。
 function afRepairStatusFacts(data) {
   ['warrantyOrders', 'nonWarrantyOrders'].forEach(k => {
     const kind = k === 'warrantyOrders' ? 'WN' : 'NW';
     ((data && data[k]) || []).forEach(o => {
       if (!o || typeof o !== 'object') return;
-      const norm = AFG.normalizeStatus(kind, o.status || '');
+      // 坏字状态先按本单审计链还原（保内「已□□单」= 派单后的「已接单」，
+      // 不能按通用关键词误判成「已关单」），再走状态机归一。
+      const fixed = AFG.repairStatusText(o.status, kind, o);
+      const norm = AFG.normalizeStatus(kind, fixed);
       if (norm && norm !== o.status) o.status = norm;
-      // 保留正常的导入原状态供追溯；坏字原文没有追溯价值，清掉避免误展示。
-      if (o.statusRaw && String(o.statusRaw).indexOf('\ufffd') >= 0) delete o.statusRaw;
+      // 原状态有坏字时优先按同一规则还原；仍含坏字才丢弃，避免乱码进入统计。
+      if (o.statusRaw) {
+        // 原状态是导入时的历史文案，按关键词还原即可，不套当前流转留痕
+        const rawFixed = AFG.repairStatusText(o.statusRaw, kind);
+        if (rawFixed.indexOf('\ufffd') >= 0) delete o.statusRaw;
+        else if (rawFixed !== o.statusRaw) o.statusRaw = rawFixed;
+      }
+      Object.keys(o).forEach(f => {
+        if (f === 'status' || f === 'statusRaw') return;
+        const fixedText = afRepairGarbledText(o[f]);
+        if (fixedText !== o[f]) o[f] = fixedText;
+      });
     });
   });
   return data;

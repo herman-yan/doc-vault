@@ -180,6 +180,31 @@
     return byType[s] || LEGACY_ALIAS[s] || s;
   }
 
+  // 坏字（U+FFFD）状态还原：与 aftersales-guardrails 的口径一致。
+  // 保内「已□□单」按审计链还原为「已接单」，不能误判成保外的「已关单」。
+  function repairStatusText(type, status, order) {
+    var s = String(status === undefined || status === null ? '' : status).trim();
+    if (s.indexOf('\ufffd') < 0) return s;
+    var audit = (order && order.audit) || [];
+    for (var i = audit.length - 1; i >= 0; i--) {
+      var to = String((audit[i] || {}).to || '').trim();
+      if (!to || to.indexOf('\ufffd') >= 0) continue;
+      var b = STATUS_BUCKET[type] || {};
+      var known = Object.keys(b).some(function (k) { return b[k].indexOf(to) >= 0; });
+      if (known) return to;
+    }
+    if (/结|清/.test(s)) return '已结清';
+    if (/终|止/.test(s)) return '已终止';
+    if (/反馈|等配|再次|维.*中/.test(s)) return '在修';
+    if (/报/.test(s)) return type === 'WN' ? '已报单' : '已关单';
+    if (/关/.test(s)) return type === 'WN' ? '已结清' : '已关单';
+    if (/单/.test(s)) return type === 'NW' ? '已关单' : '已接单';
+    if (/修/.test(s)) return '在修';
+    if (/完|工/.test(s)) return type === 'WN' ? '已竣工' : '维修完成';
+    if (/派/.test(s)) return type === 'WN' ? '未派工' : '待客户确认';
+    return s;
+  }
+
   function inBucket(type, status, bucket) {
     var b = STATUS_BUCKET[type];
     if (!b || !b[bucket]) return false;
@@ -203,8 +228,8 @@
       settleDate: f.settle ? parseDate(order[f.settle]) : null,
       engineer: person(order[f.engineer]),
       reporter: person(order[f.reporter]),
-      status: canonStatus(type, order[f.status]),
-      statusRaw: String(order[f.status] === undefined || order[f.status] === null ? '' : order[f.status]).trim(),
+      status: canonStatus(type, repairStatusText(type, order[f.status], order)),
+      statusRaw: repairStatusText(type, String(order[f.status] === undefined || order[f.status] === null ? '' : order[f.status]).trim()),
       revenue: f.revenue(order),
       received: f.received(order),
       raw: order
@@ -483,7 +508,7 @@
     KPI_ROWS: KPI_ROWS,
     isBlank: isBlank, num: num, parseDate: parseDate, ymd: ymd, addDays: addDays, dayDiff: dayDiff,
     periodOf: periodOf, prevPeriod: prevPeriod, nextPeriod: nextPeriod, inPeriod: inPeriod,
-    pct: pct, canonStatus: canonStatus, inBucket: inBucket,
+    pct: pct, canonStatus: canonStatus, repairStatusText: repairStatusText, inBucket: inBucket,
     normalize: normalize, normalizeAll: normalizeAll,
     aggregate: aggregate, kpiTable: kpiTable,
     nodeTimeliness: nodeTimeliness, trend: trend, engineerRanking: engineerRanking,
