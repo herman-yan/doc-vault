@@ -4697,12 +4697,23 @@ function afStartAfterLogin() {
   initApp();
 }
 
+// 登录前只拉账号，不碰工单：管理员在其他设备新授权的人也能立即出现在登录页。
+// 拉取后原位刷新名单，保留正在输入的姓名；失败时继续使用本机已有账号。
+function afSyncAccountsAtLogin() {
+  if (typeof SHARED_STORE === 'undefined' || !SHARED_STORE.pullAccounts) return Promise.resolve({ ok: false, msg: '账号同步模块未加载' });
+  return SHARED_STORE.pullAccounts(localStorage).then(r => {
+    if (r.ok && r.applied && r.applied.accounts && NJ_GATE.isLocked()) NJ_GATE.refresh();
+    return r;
+  });
+}
+
 if (AF_GATE_ON) {
   // 全新浏览器首次打开：预置赵轩、刘晓为管理员（口令 000000）；已有账号库时不介入。
   if (AUTH.seedAdmins) AUTH.seedAdmins();
   NJ_GATE.init({
     pageName: '工单系统',
     getNames: afNameRoster,
+    syncAccounts: afSyncAccountsAtLogin,
     onEnter: function () { afStartAfterLogin(); },
     onLeave: function () {
       // 退出后清掉侧栏身份，避免残留上一位同事的姓名
@@ -4711,6 +4722,7 @@ if (AF_GATE_ON) {
     }
   });
   NJ_GATE.start();
+  afSyncAccountsAtLogin();
 } else {
   initApp();   // 账号模块未加载时退回原行为，避免整页不可用
 }

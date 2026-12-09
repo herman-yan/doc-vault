@@ -158,21 +158,13 @@
     if (!data || typeof data !== 'object') return { orders: false, accounts: false, namebook: false };
     var d = data.data && typeof data.data === 'object' ? data.data : data;
     var out = { orders: false, accounts: false, namebook: false };
-    // 服务端某类为空而本机已有数据时，不覆盖本机：避免新设备预置的管理员账号
-    // 被服务端的空账号库抹掉（全新站点初次同步的常见情形）。
-    if (d.station_mgmt_data && typeof d.station_mgmt_data === 'object') {
-      var serverOrders = (d.station_mgmt_data.warrantyOrders || []).length +
-        (d.station_mgmt_data.nonWarrantyOrders || []).length +
-        (d.station_mgmt_data.unclassifiedOrders || []).length;
-      var localOrderCount = 0;
-      try {
-        var lr = readJson(storage, STORAGE.orders, {});
-        localOrderCount = ((lr.warrantyOrders || []).length + (lr.nonWarrantyOrders || []).length + (lr.unclassifiedOrders || []).length);
-      } catch (e) {}
-      if (serverOrders > 0 || localOrderCount === 0) {
-        // 拉取写回前按本机墓碑剔除已归类单，防止服务端残留的旧记录复活
-        try { storage.setItem(STORAGE.orders, JSON.stringify(stripDeleted(d.station_mgmt_data, readDeleted(storage)))); out.orders = true; } catch (e) {}
-      }
+    // 服务端 hasData=true 即权威状态：空账也必须覆盖本机，这样管理员清空公共副本后，
+    // 其它设备刷新即同步清空，不必每台手动点「重新载入台账」。
+    // 注意：pull() 在服务端 hasData=false（从未初始化过）时直接返回、根本不会进入这里，
+    // 所以「新设备初次同步被空数据抹掉」的风险由 pull 层拦截，无需在本层保留旧的保护条件。
+    if (!opts.accountsOnly && d.station_mgmt_data && typeof d.station_mgmt_data === 'object') {
+      // 拉取写回前按本机墓碑剔除已归类单，防止服务端残留的旧记录复活
+      try { storage.setItem(STORAGE.orders, JSON.stringify(stripDeleted(d.station_mgmt_data, readDeleted(storage)))); out.orders = true; } catch (e) {}
     }
     var serverAccounts = accountsArray(d.nj_accounts);
     var rawAccounts = readJson(storage, STORAGE.accounts, null);
@@ -183,7 +175,7 @@
       var accountDb = { version: (rawAccounts && rawAccounts.version) || 1, accounts: serverAccounts };
       try { storage.setItem(STORAGE.accounts, JSON.stringify(accountDb)); out.accounts = true; } catch (e) {}
     }
-    if (d.af_namebook && typeof d.af_namebook === 'object') {
+    if (!opts.accountsOnly && d.af_namebook && typeof d.af_namebook === 'object') {
       try { storage.setItem(STORAGE.namebook, JSON.stringify(d.af_namebook)); out.namebook = true; } catch (e) {}
     }
     return out;
@@ -207,6 +199,19 @@
       .catch(function (e) { return { ok: false, msg: e.message || '拉取失败' }; });
   }
 
+  // 登录前只同步账号库，不提前写入工单和名单。新授权的同事因此能在登录页出现；
+  // 公共副本不可达时返回失败，由调用方保留本机账号作为离线兜底。
+  function pullAccounts(storage, opts) {
+    opts = opts || {};
+    var pullOpts = {};
+    Object.keys(opts).forEach(function (k) { pullOpts[k] = opts[k]; });
+    pullOpts.autoApply = false;
+    return pull(storage, pullOpts).then(function (r) {
+      if (r.ok && r.hasData && r.data) r.applied = applyToLocal(storage, r.data, { accountsOnly: true });
+      return r;
+    });
+  }
+
   return {
     STATE_URL: STATE_URL,
     STORAGE: STORAGE,
@@ -216,6 +221,7 @@
     readDeleted: readDeleted,
     stripDeleted: stripDeleted,
     push: push,
-    pull: pull
+    pull: pull,
+    pullAccounts: pullAccounts
   };
 });

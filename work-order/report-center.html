@@ -1,5 +1,5 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
+
+<html lang="zh-CN" data-nj-theme="era-blue" data-nj-page="work-report">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -132,6 +132,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   .main { margin-left: 0; }
 }
 </style>
+<link rel="stylesheet" href="../assets/ningjia-era-blue.css">
 </head>
 <body>
 
@@ -168,9 +169,10 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 <script src="../assets/report-core.js"></script>
 <script src="../assets/aftersales-guardrails.js"></script>
 <script src="../assets/identity-panel.js"></script>
+<script src="../assets/shared-store.js"></script>
 <script src="../assets/auth-core.js"></script>
 <script src="../assets/auth-gate.js"></script>
-<script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+<script src="../contract-tracker/xlsx.full.min.js"></script>
 <script>
 /* ===== 报表中心 =====
  * 依赖：../assets/report-core.js（纯计算引擎，含单测）、../assets/aftersales-guardrails.js（字段映射与状态口径）
@@ -245,10 +247,15 @@ var CFG = loadConfig();
 var RECORDS = [];
 var RAW = { wn: [], nw: [] };
 
+var DATA_VERSION = 'kz-20261119-v1';
 function loadRaw() {
   try {
     var d = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (d) return { wn: d.warrantyOrders || [], nw: d.nonWarrantyOrders || [] };
+    if (d) {
+      // 版本过期：忽略旧账，交由 boot 自动从站点重拉
+      if (d.dataVersion && d.dataVersion !== DATA_VERSION) return { wn: [], nw: [] };
+      return { wn: d.warrantyOrders || [], nw: d.nonWarrantyOrders || [] };
+    }
   } catch (e) {}
   return { wn: [], nw: [] };
 }
@@ -590,7 +597,7 @@ var NW_COLUMN_MAP = {
 function normHeader(h) { return String(h == null ? '' : h).trim().replace(/\s+/g, '').toLowerCase(); }
 var WN_SIG = ['编号', '登记日期', '维修类型', '完成状态', '责任工程师', 'gss工单号', '工程师产值', '中台备注', '旧件返厂', '申领物料', '工单提交时间', '建单日期', 'gss总费用', '派工'];
 var NW_SIG = ['签约客户名称', '报价单', '分润', '车牌号', '车架号', '维修状态', '业务对接人', '物流往返', '宁德', '实际业务毛利润', 'barcode号', '产品pn', '工单号', '序号', '城市'];
-var WN_STATUS = ['未派工', '未开工', '在修', '已竣工', '已结算', '已结清', '已终止'];
+var WN_STATUS = ['未派工', '已接单', '在修', '已竣工', '已报单', '已结清', '已终止'];
 var NW_STATUS = ['待客户确认', '维修完成', '关闭工单'];
 
 function detectSheetType(headers) {
@@ -734,6 +741,7 @@ function persist() {
   d = d || {};
   d.warrantyOrders = RAW.wn;
   d.nonWarrantyOrders = RAW.nw;
+  if (typeof DATA_VERSION !== 'undefined') d.dataVersion = DATA_VERSION;
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); } catch (e) { console.warn(e); }
 }
 
@@ -756,7 +764,7 @@ function loadRemote() {
       done = true;
       RAW.wn = res[0]; RAW.nw = res[1];
       persist(); recompute(); render();
-      setBar('✅ 已拉取默认台账：保内 ' + res[0].length + ' 单、保外 ' + res[1].length + ' 单。', 'success');
+      setBar('✅ 已拉取最新台账：保内 ' + res[0].length + ' 单、保外 ' + res[1].length + ' 单。', 'success');
     }).catch(function () { tryNext(i + 1); });
   }
   tryNext(0);
@@ -886,8 +894,16 @@ function boot() {
   RAW = loadRaw();          // 先取台账，身份栏的姓名名单依赖它
   renderIdentityBar();
   if (!canEnterReport(ME.role)) { renderDenied(); return; }
+  // 版本过期或本机无账时，自动从站点拉取新台账（报表口径只依赖保内/保外两本）
+  var stale = false, dd = null;
+  try { dd = JSON.parse(localStorage.getItem(STORAGE_KEY)); } catch (e) {}
+  if (dd && dd.dataVersion && dd.dataVersion !== DATA_VERSION) stale = true;
   recompute();
   render();
+  if (stale || (!RAW.wn.length && !RAW.nw.length)) {
+    loadRemote();
+    return;
+  }
   if (!RECORDS.length) setBar('ℹ️ 报表中心与工单系统共用台账。当前无数据，可导入 Excel 或点下方按钮从站点拉取默认台账。', 'info');
 }
 // ===== 岗位身份栏与访问门控 =====
@@ -974,10 +990,22 @@ function rptStartAfterLogin() {
   boot();
 }
 
+// 与工单系统一致：登录前先同步账号，避免直接打开报表中心时只看到本机旧名单。
+function rptSyncAccountsAtLogin() {
+  if (typeof SHARED_STORE === 'undefined' || !SHARED_STORE.pullAccounts) return Promise.resolve({ ok: false, msg: '账号同步模块未加载' });
+  return SHARED_STORE.pullAccounts(localStorage).then(function (r) {
+    if (r.ok && r.applied && r.applied.accounts && NJ_GATE.isLocked()) NJ_GATE.refresh();
+    return r;
+  });
+}
+
 if (RPT_GATE_ON) {
+  // 全新浏览器首次打开：预置赵轩、刘晓为管理员（口令 000000）；已有账号库时不介入。
+  if (AUTH.seedAdmins) AUTH.seedAdmins();
   NJ_GATE.init({
     pageName: '报表中心',
     getNames: rptNameRoster,
+    syncAccounts: rptSyncAccountsAtLogin,
     onEnter: function () { rptStartAfterLogin(); },
     onLeave: function () {
       // 退出后清掉侧栏身份，避免残留上一位同事的姓名
@@ -986,6 +1014,7 @@ if (RPT_GATE_ON) {
     }
   });
   NJ_GATE.start();
+  rptSyncAccountsAtLogin();
 } else {
   boot();   // 账号模块未加载时退回原行为
 }

@@ -69,6 +69,7 @@
     '.njg-input { width: 100%; padding: 11px 13px; font-size: 14.5px; color: #1F2A3A; background: #F8FAFD;',
       'border: 1px solid #DCE2EC; border-radius: 10px; outline: none; letter-spacing: 1px; box-sizing: border-box; }',
     '.njg-input:focus { border-color: #2563EB; box-shadow: 0 0 0 3px rgba(37,99,235,.13); background: #fff; }',
+    '.njg-name { letter-spacing: 0; margin-bottom: 9px; }',
     '.njg-btn { width: 100%; margin-top: 12px; padding: 12px; border: 0; border-radius: 11px; cursor: pointer;',
       'background: linear-gradient(135deg, #1E4A7A, #0E2A47); color: #fff; font-size: 15px; font-weight: 600;',
       'letter-spacing: 1px; transition: filter .15s, transform .1s; }',
@@ -173,13 +174,14 @@
   var opts = {
     pageName: '',
     getNames: function () { return []; },
+    syncAccounts: null,
     onEnter: function () {},
     onLeave: function () {}
   };
 
   var mode = 'login';                                  // 'login' | 'bootstrap'
-  var login = { q: '', picked: '', err: '' };
-  var boot = { q: '', picked: '', err: '' };
+  var login = { q: '', picked: '', typed: '', err: '' };
+  var boot = { q: '', picked: '', typed: '', err: '' };
   var rescue = { open: false, name: '', err: '', ok: '' };
 
   var panel = {
@@ -223,12 +225,24 @@
     var list = pool.filter(function (n) { return !q || n.indexOf(q) >= 0; });
     if (!list.length) {
       return '<div class="njg-empty">' +
-        (pool.length ? '没有匹配「' + esc(q) + '」的姓名' : '暂无可登录账号，请联系管理员开通') +
+        (pool.length ? '名单里没有「' + esc(q) + '」，可直接在上方输入这个姓名' : '名单为空，可直接在上方输入姓名') +
         '</div>';
     }
     return list.map(function (n) {
       return '<span class="njg-chip' + (n === picked ? ' on' : '') + '" onclick="NJ_GATE.' + fnName + '(\'' + jsArg(n) + '\')">' + esc(n) + '</span>';
     }).join('');
+  }
+
+  // 姓名输入区：既可手动输入（输入值即选中姓名），也可点选下方候选 chip。
+  // typed 为手输姓名；picked 为点选姓名。二者互斥，后操作者生效。
+  function nameFieldHtml(id, typed, picked, q, chipsFn, typeFn) {
+    var val = typed || picked || '';
+    return '<input class="njg-input njg-name" id="' + id + '" type="text" inputmode="text" lang="zh-CN"' +
+      ' autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"' +
+      ' placeholder="输入你的姓名（也可点选下方名单）"' +
+      ' value="' + esc(val) + '" oninput="NJ_GATE.' + typeFn + '(this.value)"' +
+      ' onkeydown="if(event.key===\'Enter\'){event.preventDefault();NJ_GATE.focusPwd();}">' +
+      '<div class="njg-chips">' + chipsFn + '</div>';
   }
 
   // 可登录者：启用中 且 已设口令
@@ -248,9 +262,8 @@
       '<div class="njg-mark">🔒</div>' +
       '<div class="njg-title">' + esc(opts.pageName || '宁家服务数字化运营系统') + '</div>' +
       '<div class="njg-sub">请选择你的姓名，并输入本人登录口令</div>' +
-      '<div class="njg-label"><span class="njg-step">1</span>选择姓名</div>' +
-      (pool.length > 8 ? '<input class="njg-search" id="njgLoginQ" placeholder="🔍 输入姓名快速筛选…" value="' + esc(login.q) + '" oninput="NJ_GATE.filterLogin(this.value)">' : '') +
-      '<div class="njg-chips">' + chipList(pool, login.picked, login.q, 'pickLogin') + '</div>' +
+      '<div class="njg-label"><span class="njg-step">1</span>输入或选择姓名</div>' +
+      nameFieldHtml('njgLoginName', login.typed, login.picked, login.q, chipList(pool, login.picked, '', 'pickLogin'), 'typeLogin') +
       '<div class="njg-label"><span class="njg-step">2</span>输入口令</div>' +
       '<input class="njg-input" id="njgLoginPwd" type="password" placeholder="登录口令" autocomplete="current-password" aria-label="登录口令"' +
         ' onkeydown="if(event.key===\'Enter\'){NJ_GATE.submitLogin();}">' +
@@ -267,7 +280,9 @@
   function rescueHtml() {
     return '<div class="njg-note" style="margin-top:16px">' +
       '<b>应急重置</b>：忘记口令时，可凭站点口令把某个账号重置为管理员。<br>' +
-      '<input class="njg-input" id="njgResName" placeholder="你的姓名" value="' + esc(rescue.name) + '" style="margin-top:9px">' +
+      '<input class="njg-input" id="njgResName" type="text" inputmode="text" lang="zh-CN"' +
+        ' autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"' +
+        ' placeholder="你的姓名" value="' + esc(rescue.name) + '" style="margin-top:9px">' +
       '<input class="njg-input" id="njgResSite" type="password" placeholder="站点口令" style="margin-top:7px">' +
       '<input class="njg-input" id="njgResPwd" type="password" placeholder="设置新的登录口令" style="margin-top:7px"' +
         ' onkeydown="if(event.key===\'Enter\'){NJ_GATE.doRescue();}">' +
@@ -283,9 +298,8 @@
       '<div class="njg-mark">🛠️</div>' +
       '<div class="njg-title">首次启用 · 设定管理员</div>' +
       '<div class="njg-sub">系统还没有可用的管理员账号<br>请先设定一名管理员，之后由他/她为同事分配权限</div>' +
-      '<div class="njg-label"><span class="njg-step">1</span>选择你的姓名</div>' +
-      (pool.length > 8 ? '<input class="njg-search" id="njgBootQ" placeholder="🔍 输入姓名快速筛选…" value="' + esc(boot.q) + '" oninput="NJ_GATE.filterBoot(this.value)">' : '') +
-      '<div class="njg-chips">' + chipList(pool, boot.picked, boot.q, 'pickBoot') + '</div>' +
+      '<div class="njg-label"><span class="njg-step">1</span>输入或选择你的姓名</div>' +
+      nameFieldHtml('njgBootName', boot.typed, boot.picked, boot.q, chipList(pool, boot.picked, '', 'pickBoot'), 'typeBoot') +
       '<div class="njg-label"><span class="njg-step">2</span>设定登录口令</div>' +
       '<input class="njg-input" id="njgBootPwd" type="password" placeholder="登录口令（至少 4 位）">' +
       '<input class="njg-input" id="njgBootPwd2" type="password" placeholder="再输入一次确认" style="margin-top:8px"' +
@@ -296,22 +310,25 @@
     return '<div class="njg-card">' + body + '</div>';
   }
 
-  function renderGate() {
+  function renderGate(preservePwd) {
     injectStyle();
     var el = gateEl();
     if (!el) return;
+    var oldPwd = preservePwd && mode === 'login' && doc.getElementById('njgLoginPwd')
+      ? String(doc.getElementById('njgLoginPwd').value || '') : null;
     el.innerHTML = gateHtml();
     try {
+      if (oldPwd !== null) doc.getElementById('njgLoginPwd').value = oldPwd;
       if (mode === 'bootstrap') {
-        var bq = doc.getElementById('njgBootQ');
+        var bn = doc.getElementById('njgBootName');
         var bp = doc.getElementById('njgBootPwd');
-        if (boot.picked && bp && bp.focus) bp.focus();
-        else if (bq && bq.focus) bq.focus();
+        if ((boot.picked || boot.typed) && bp && bp.focus) bp.focus();
+        else if (bn && bn.focus) bn.focus();
       } else {
-        var q = doc.getElementById('njgLoginQ');
-        var p = doc.getElementById('njgLoginPwd');
-        if (login.picked && p && p.focus) p.focus();
-        else if (q && q.focus) q.focus();
+        var ln = doc.getElementById('njgLoginName');
+        var lp = doc.getElementById('njgLoginPwd');
+        if ((login.picked || login.typed) && lp && lp.focus) lp.focus();
+        else if (ln && ln.focus) ln.focus();
       }
     } catch (e) {}
   }
@@ -333,15 +350,52 @@
     return '口令不正确，请重新输入';
   }
 
+  // 生效姓名：手动输入优先，其次点选 chip。写回 picked 便于后续流程统一取用。
+  // 同时兜底读取输入框 DOM 值——测试通过 setInput 直接设值而不触发 oninput。
+  function currentLoginName() {
+    var inp = doc.getElementById('njgLoginName');
+    var domVal = inp ? String(inp.value || '').trim() : '';
+    if (domVal) login.typed = domVal;
+    if (login.typed) login.picked = login.typed;
+    return login.picked;
+  }
+  function currentBootName() {
+    var inp = doc.getElementById('njgBootName');
+    var domVal = inp ? String(inp.value || '').trim() : '';
+    if (domVal) boot.typed = domVal;
+    if (boot.typed) boot.picked = boot.typed;
+    return boot.picked;
+  }
+
+  function finishLogin(name, pwd) {
+    var r = AUTH.verify(name, pwd);
+    if (!r.ok) { login.err = reasonMsg(r.reason); renderGate(); return r; }
+    login.err = '';
+    enter(name);
+    return r;
+  }
+
   function submitLogin() {
-    if (!login.picked) { login.err = '请先选择你的姓名'; renderGate(); return; }
+    var name = currentLoginName();
+    if (!name) { login.err = '请输入或选择你的姓名'; renderGate(); return; }
     var inp = doc.getElementById('njgLoginPwd');
     var pwd = inp ? String(inp.value || '') : '';
     if (!pwd) { login.err = '请输入登录口令'; renderGate(); return; }
-    var r = AUTH.verify(login.picked, pwd);
-    if (!r.ok) { login.err = reasonMsg(r.reason); renderGate(); return; }
-    login.err = '';
-    enter(login.picked);
+    var r = AUTH.verify(name, pwd);
+    // 管理员刚在另一台设备授权时，本机可能还只有旧名单。查无此人时先强制同步一次，
+    // 再用同一姓名和口令重试；网络失败仍按原结果提示，不影响已有账号登录。
+    if (!r.ok && r.reason === 'no-account' && opts.syncAccounts && !login.syncing) {
+      login.syncing = true;
+      login.err = '正在同步最新账号名单…';
+      renderGate();
+      return Promise.resolve().then(function () { return opts.syncAccounts(); }).catch(function () { return null; }).then(function () {
+        login.syncing = false;
+        // 同步期间用户若已改名，不擅自用旧姓名登录；口令只留在本次调用的闭包中。
+        if (currentLoginName() !== name) return { ok: false, reason: 'input-changed' };
+        return finishLogin(name, pwd);
+      });
+    }
+    return finishLogin(name, pwd);
   }
 
   function enter(name) {
@@ -358,13 +412,14 @@
     var p2 = doc.getElementById('njgBootPwd2');
     var v1 = p1 ? String(p1.value || '') : '';
     var v2 = p2 ? String(p2.value || '') : '';
-    if (!boot.picked) { boot.err = '请先选择你的姓名'; renderGate(); return; }
+    var name = currentBootName();
+    if (!name) { boot.err = '请输入或选择你的姓名'; renderGate(); return; }
     if (v1.length < 4) { boot.err = '口令至少 4 位'; renderGate(); return; }
     if (v1 !== v2) { boot.err = '两次输入的口令不一致'; renderGate(); return; }
-    var r = AUTH.bootstrap(boot.picked, v1);
+    var r = AUTH.bootstrap(name, v1);
     if (!r.ok) { boot.err = r.error; renderGate(); return; }
     boot.err = '';
-    enter(boot.picked);
+    enter(name);
   }
 
   function doRescue() {
@@ -573,7 +628,9 @@
               return '<span class="njg-chip' + (n === d.name ? ' on' : '') + '" onclick="NJ_GATE.aPick(\'' + jsArg(n) + '\')">' + esc(n) + '</span>';
             }).join('') + '</div>'
           : '<div class="njg-tip" style="margin-bottom:9px">台账名单里的人都已建账号，可直接手动输入新同事姓名。</div>') +
-        '<input class="njg-input" id="njpAddName" placeholder="或手动输入姓名" value="' + esc(d.name) + '">' +
+        '<input class="njg-input" id="njpAddName" type="text" inputmode="text" lang="zh-CN"' +
+        ' autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"' +
+        ' placeholder="或手动输入姓名" value="' + esc(d.name) + '">' +
       '</div>' +
       '<div class="njp-sec">' +
         '<div class="njp-sec-h">岗位<span class="njg-tip">决定默认可见页面与数据口径</span></div>' +
@@ -647,6 +704,7 @@
       options = options || {};
       if (options.pageName) opts.pageName = options.pageName;
       if (options.getNames) opts.getNames = options.getNames;
+      if (options.syncAccounts) opts.syncAccounts = options.syncAccounts;
       if (options.onEnter) opts.onEnter = options.onEnter;
       if (options.onLeave) opts.onLeave = options.onLeave;
       return GATE;
@@ -665,6 +723,8 @@
       return GATE;
     },
 
+    // 后台拉到新账号后只刷新登录名单，保留用户正在输入的姓名与错误提示。
+    refresh: function () { if (GATE.isLocked()) renderGate(true); return GATE; },
     current: function () { return cur ? { name: cur.name, role: cur.role, admin: !!cur.admin } : null; },
     isAdmin: function () { return !!(cur && cur.admin); },
     mode: function () { return mode; },
@@ -674,13 +734,19 @@
 
     // 登录门交互
     filterLogin: function (q) { login.q = String(q || ''); renderGate(); },
-    pickLogin: function (n) { login.picked = n; login.err = ''; renderGate(); },
+    pickLogin: function (n) { login.picked = n; login.typed = ''; login.q = ''; login.err = ''; renderGate(); },
+    typeLogin: function (v) { login.typed = String(v || '').trim(); login.picked = ''; login.err = ''; },
     submitLogin: submitLogin,
     toggleRescue: function () { rescue.open = !rescue.open; rescue.err = ''; rescue.ok = ''; renderGate(); },
     doRescue: doRescue,
     filterBoot: function (q) { boot.q = String(q || ''); renderGate(); },
-    pickBoot: function (n) { boot.picked = n; boot.err = ''; renderGate(); },
+    pickBoot: function (n) { boot.picked = n; boot.typed = ''; boot.q = ''; boot.err = ''; renderGate(); },
+    typeBoot: function (v) { boot.typed = String(v || '').trim(); boot.picked = ''; boot.err = ''; },
     doBootstrap: doBootstrap,
+    focusPwd: function () {
+      var p = doc.getElementById(mode === 'bootstrap' ? 'njgBootPwd' : 'njgLoginPwd');
+      if (p && p.focus) p.focus();
+    },
 
     // 退出
     logout: function () {
