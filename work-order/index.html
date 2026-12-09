@@ -2069,7 +2069,7 @@ function renderAllRows(list) {
       <td style="font-weight:600"><a href="javascript:void(0)" onclick="openOrderDetail('${x.kind}','${afEsc(o.id)}')" style="color:var(--primary,#2563eb);cursor:pointer;text-decoration:none" title="查看该工单详情与全部备注">${afEsc(o.id || '-')}</a></td>
       <td>${afTypeCell(x.kind, o, x.cat)}</td>
       <td>${afEsc(o.customerName || o.signedCustomer || '-')}</td>
-      <td>${afEsc(o.vehicleInfo || o.plateNumber || '-')}</td>
+      <td>${afEsc(o.vehicleInfo || o.barcode || o.plateNumber || o.vin || '-')}</td>
       <td>${status}</td>
       <td>${afEsc((o.engineer || o.repairEngineer || '-') + ((o.coEngineers || []).length ? ' + ' + o.coEngineers.join('、') : ''))}</td>
       <td>${afEsc(o.registerDate || o.requestDate || '-')}</td>
@@ -2144,7 +2144,7 @@ function applyAllFilter() {
   if (allStatusFilter) list = list.filter(x => afDisplayStatus(x) === allStatusFilter);
   if (allSearchText) {
     const t = allSearchText.toLowerCase();
-    list = list.filter(x => ((x.o.id || '') + (x.o.customerName || '') + (x.o.signedCustomer || '') + (x.o.vehicleInfo || '') + (x.o.plateNumber || '') + (x.o.faultDesc || '')).toLowerCase().includes(t));
+    list = list.filter(x => ((x.o.id || '') + (x.o.customerName || '') + (x.o.signedCustomer || '') + (x.o.vehicleInfo || '') + (x.o.barcode || '') + (x.o.plateNumber || '') + (x.o.vin || '') + (x.o.faultDesc || '')).toLowerCase().includes(t));
   }
   const body = document.getElementById('allTableBody');
   if (body) body.innerHTML = renderAllRows(list);
@@ -2175,7 +2175,7 @@ function openUnclassifiedDispatchDialog(id) {
       <div class="qc-fact">当前工单仍是「待分类」。这里只指定工程师，工单类型保持不变，后续可在「指定类型」或详情编辑里补设保内 / 保外，工程师会随单带入对应台账。</div>
       <div class="form-grid" style="margin-top:10px">
         <div class="form-group"><label class="form-label">客户</label><input class="form-input" value="${afEsc(o.customerName || o.signedCustomer || '-')}" readonly></div>
-        <div class="form-group"><label class="form-label">车辆 / Barcode</label><input class="form-input" value="${afEsc(o.vehicleInfo || o.plateNumber || '-')}" readonly></div>
+        <div class="form-group"><label class="form-label">车辆信息</label><input class="form-input" value="${afEsc(o.vehicleInfo || o.plateNumber || '-')}" readonly></div>
         <div class="form-group"><label class="form-label">维修工程师<span class="required">*</span></label>
           <select class="form-select" id="u_dispatch_eng">
             <option value="">-- 请选择 --</option>
@@ -2366,7 +2366,7 @@ function openClassifySkipQuoteDialog(id) {
       <div class="qc-fact">当前为「未分类」。确认后将归入保外台账，状态直接置为「在修」，跳过客户报价确认环节；报价字段保持空白，但归类与派工都会写入操作留痕。</div>
       <div class="form-grid" style="margin-top:10px">
         <div class="form-group"><label class="form-label">客户</label><input class="form-input" value="${afEsc(o.customerName || o.signedCustomer || '-')}" readonly></div>
-        <div class="form-group"><label class="form-label">车辆 / Barcode</label><input class="form-input" value="${afEsc(o.vehicleInfo || o.plateNumber || '-')}" readonly></div>
+        <div class="form-group"><label class="form-label">车辆信息</label><input class="form-input" value="${afEsc(o.vehicleInfo || o.plateNumber || '-')}" readonly></div>
         <div class="form-group"><label class="form-label">维修工程师<span class="required">*</span></label>
           <select class="form-select" id="classify_skip_eng">
             <option value="">-- 请选择 --</option>
@@ -2542,7 +2542,7 @@ function applyWarrantyFilter() {
   if(wnFilterTime) filtered = filtered.filter(o => isInPeriod(o.registerDate, wnFilterTime));
   if(wnSearchText) {
     const t = wnSearchText.toLowerCase();
-    filtered = filtered.filter(o => (o.id+o.customerName+o.vehicleInfo+o.faultDesc).toLowerCase().includes(t));
+    filtered = filtered.filter(o => ((o.id || '') + (o.customerName || '') + (o.vehicleInfo || '') + (o.barcode || '') + (o.vin || '') + (o.faultDesc || '')).toLowerCase().includes(t));
   }
   document.getElementById('wnTableBody').innerHTML = renderWarrantyRows(filtered);
 }
@@ -2637,7 +2637,7 @@ function applyNonWarrantyFilter() {
   if(nwFilterTime) filtered = filtered.filter(o => isInPeriod(o.requestDate, nwFilterTime));
   if(nwSearchText) {
     const t = nwSearchText.toLowerCase();
-    filtered = filtered.filter(o => (o.id+o.signedCustomer+o.plateNumber+o.faultDesc).toLowerCase().includes(t));
+    filtered = filtered.filter(o => ((o.id || '') + (o.signedCustomer || '') + (o.plateNumber || '') + (o.barcode || '') + (o.vin || '') + (o.faultDesc || '')).toLowerCase().includes(t));
   }
   document.getElementById('nwTableBody').innerHTML = renderNonWarrantyRows(filtered);
 }
@@ -2726,7 +2726,7 @@ function openUnclassifiedForm(id) {
       <div class="form-grid">
         <div class="form-group"><label class="form-label">登记日期<span class="required">*</span></label><input class="form-input" type="date" id="f_u_registerDate" value="${todayStr()}"></div>
         <div class="form-group"><label class="form-label">客户名称</label>${customerInputHtml('', 'uCustomerList', 'f_u_customerName')}</div>
-        <div class="form-group"><label class="form-label">车辆信息（选填）</label><input class="form-input" id="f_u_vehicleInfo" value="" placeholder="车牌号 / VIN（可不填）"></div>
+        <div class="form-group"><label class="form-label">车辆信息（Barcode/车牌号/VIN）</label><input class="form-input" id="f_u_vehicleInfo" value="" placeholder="Barcode / 车牌号 / VIN（选填）"></div>
         <div class="form-group"><label class="form-label">联系人</label><input class="form-input" id="f_u_contact" value=""></div>
       </div>
       ${siteFieldsHtml('u', null)}
@@ -2750,6 +2750,7 @@ function saveUnclassified(editId) {
     note: document.getElementById('f_u_note').value,
     ...readSiteFields('u', editId ? (APP.unclassifiedOrders || []).find(x => x.id === editId) : null)
   };
+  data.barcode = data.vehicleInfo;
   if (!data.faultDesc) {
     alert('请填写必填项：故障 / 需求描述');
     return;
@@ -2803,8 +2804,8 @@ function openWarrantyForm(id, kind) {
             <input class="form-input" id="f_wn_contact" value="${o?.contact||''}" placeholder="联系人姓名/电话">
           </div>
           <div class="form-group">
-            <label class="form-label">Barcode号（12位，选填）</label>
-            <input class="form-input" id="f_wn_vehicleInfo" value="${afEsc(o?.barcode || o?.vehicleInfo || '')}" placeholder="12位Barcode号（可不填）" maxlength="12" inputmode="numeric">
+            <label class="form-label">车辆信息（Barcode/车牌号/VIN）</label>
+            <input class="form-input" id="f_wn_vehicleInfo" value="${afEsc(o?.barcode || o?.vehicleInfo || '')}" placeholder="Barcode / 车牌号 / VIN（选填）">
           </div>
           <div class="form-group">
             <label class="form-label">维修类型</label>
@@ -2923,6 +2924,7 @@ function saveUnclassifiedFull(editId) {
     engineer: val('f_wn_engineer', old.engineer || ''),
     ...readSiteFields('wn', old)
   };
+  data.barcode = data.vehicleInfo;
   if (!data.customerName || !data.faultDesc) {
     alert('请填写必填项：客户名称、故障描述');
     return;
@@ -2999,7 +3001,8 @@ function saveWarranty(editId) {
     oldPartNote: old.oldPartNote || '',
     ...readSiteFields('wn', old)
   };
-  if (!editId) data.barcode = data.vehicleInfo;
+  // barcode 保留为兼容副本，与统一车辆信息同步；编辑时也必须更新，避免详情继续显示旧值。
+  data.barcode = data.vehicleInfo;
 
   if(!data.customerName || !data.faultDesc) {
     alert('请填写必填项：客户名称、故障描述');
@@ -3393,7 +3396,7 @@ function viewWarranty(id) {
           <div class="detail-field"><div class="detail-field-label">登记日期</div><div class="detail-field-value">${o.registerDate||'-'}</div></div>
           <div class="detail-field"><div class="detail-field-label">客户名称</div><div class="detail-field-value">${o.customerName||'-'}</div></div>
           <div class="detail-field"><div class="detail-field-label">联系人</div><div class="detail-field-value">${o.contact||'-'}</div></div>
-          <div class="detail-field"><div class="detail-field-label">Barcode号</div><div class="detail-field-value">${o.barcode||o.vehicleInfo||'-'}</div></div>
+          <div class="detail-field"><div class="detail-field-label">车辆信息（Barcode/车牌号/VIN）</div><div class="detail-field-value">${o.barcode||o.vehicleInfo||'-'}</div></div>
           <div class="detail-field"><div class="detail-field-label">维修类型</div><div class="detail-field-value">${o.repairType||'-'}</div></div>
           <div class="detail-field"><div class="detail-field-label">工单类型</div><div class="detail-field-value">${o.orderType||'-'}</div></div>
           <div class="detail-field"><div class="detail-field-label">故障描述</div><div class="detail-field-value">${o.faultDesc||'-'}</div></div>
@@ -3602,7 +3605,7 @@ function openSkipQuoteModal(kind, id) {
       <div class="qc-fact">当前状态：<b>${afEsc(o.status)}</b> → 目标状态：<b>在修</b>。跳过客户报价确认环节，直接指定维修工程师；报价字段可后续在编辑中补录。</div>
       <div class="form-grid" style="margin-top:10px">
         <div class="form-group"><label class="form-label">客户</label><input class="form-input" value="${afEsc(o.signedCustomer || o.customerName || '-')}" readonly></div>
-        <div class="form-group"><label class="form-label">车辆 / Barcode</label><input class="form-input" value="${afEsc(o.plateNumber || o.vehicleInfo || '-')}" readonly></div>
+        <div class="form-group"><label class="form-label">车辆信息</label><input class="form-input" value="${afEsc(o.plateNumber || o.vehicleInfo || '-')}" readonly></div>
         <div class="form-group"><label class="form-label">选择维修工程师<span class="required">*</span></label>
           <select class="form-select" id="skip_quote_eng">
             <option value="">-- 请选择 --</option>
@@ -4236,13 +4239,8 @@ function closeModal() {
   if (content) content.scrollTop = 0;
 }
 
-document.getElementById('modalOverlay').addEventListener('click', function(e) {
-  if(e.target === this) closeModal();
-});
-// 弹窗可用 Esc 快速关闭，减少鼠标往返
-document.addEventListener('keydown', function(e) {
-  if (e.key === 'Escape' && document.getElementById('modalOverlay').classList.contains('show')) closeModal();
-});
+// 防误关：点击遮罩空白或按 Esc 都不关闭工单弹窗。
+// 仅右上角叉号、底部明确的取消/关闭按钮，或业务流程完成后的主动关闭生效。
 // 点击操作列以外区域关闭「更多」菜单
 document.addEventListener('click', function(e) {
   if (!e.target || !e.target.closest || !e.target.closest('.af-more-wrap')) {
