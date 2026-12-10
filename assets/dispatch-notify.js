@@ -1,4 +1,4 @@
-/* 宁家工单 · 派单钉钉提醒（浏览器侧）
+/* 宁家服务北京直营站 · 工单钉钉提醒（浏览器侧）
  * 职责：把派单事实整理成payload，调用转发服务；不碰 DOM、不碰存储，便于单测。
  * 加签密钥只存在转发服务端，本文件不含密钥。
  */
@@ -204,18 +204,29 @@
   }
 
   // 「已接单未进行」每日清单：仍然走同一条转发通道，正文列出工单与等待天数。
+  // 责任工程师要真 @ 到本人：收集去重后的姓名放进 atNames，转发服务按名单映射批量 @。
   function sendDigest(items, operator, opts) {
     opts = opts || {};
     var list = Array.isArray(items) ? items : [];
     var lines = list.slice(0, 20).map(function (x) {
       return (x.id || '?') + '（' + (x.engineer || '未指派') + '，已等待' + (x.days || 0) + '天）';
     }).join('；');
+    var names = [];
+    list.forEach(function (x) {
+      var n = clean(x && x.engineer);
+      if (!n || n === '—' || n === '-' || n === '未指派' || n === '当班负责人') return;
+      if (names.indexOf(n) < 0) names.push(n);
+    });
+    var engineerLabel = names.length
+      ? (names.slice(0, 3).join('、') + (names.length > 3 ? '等' + names.length + '人' : ''))
+      : '当班负责人';
     var d = opts.now || new Date();
     var stamp = String(d.getFullYear()) + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
     var payload = {
       id: 'DIGEST-' + stamp,
       kind: '已接单未进行提醒',
-      engineer: '当班负责人',
+      engineer: engineerLabel,
+      atNames: names,
       customer: '共 ' + list.length + ' 单未开工',
       vehicle: '—',
       fault: lines || '暂无',
