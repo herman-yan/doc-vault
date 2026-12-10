@@ -626,6 +626,87 @@ function afPushShared(force) {
   }).catch(() => { _syncing = false; return { ok: false, msg: '同步失败' }; });
 }
 
+// ===== 工单类型 → 台账归属：编辑时改类型即跨账搬移，详情/流程/按钮全按新类型走 =====
+// 保内族（含 EU5检测/批改）→ 保内台账；保外族（保外/非售后）→ 保外台账；待分类/空 → 未分类。
+const AF_LEDGER_OF_TYPE = {
+  '待分类': 'U', '': 'U',
+  'EU5检测': 'WN', '保内': 'WN', '批改': 'WN',
+  '保外': 'NW', '非售后': 'NW'
+};
+const AF_LEDGER_ARRAY = { WN: 'warrantyOrders', NW: 'nonWarrantyOrders', U: 'unclassifiedOrders' };
+const AF_LEDGER_LABEL = { WN: '保内', NW: '保外', U: '未分类' };
+function afLedgerOfType(type) { return AF_LEDGER_OF_TYPE[String(type || '').trim()] || 'WN'; }
+
+// 跨台账搬移后的目标状态：原状态在目标流转模板里合法且未终结就沿用，否则回退入口态。
+// 保外族有工程师但未开工落「报价确认」（界面显示未开工），与归类口径一致。
+function afRelocateStatus(toKind, o, hasEng) {
+  const s = AFG.normalizeStatus(toKind, (o && o.status) || '');
+  if (s && AFG.isKnownStatus(toKind, s) && AFG.isActive(toKind, s)) return s;
+  if (toKind === 'WN') return hasEng ? '已接单' : '未派工';
+  if (toKind === 'NW') return hasEng ? '报价确认' : '待客户确认';
+  return '待归类';
+}
+
+// 把工单从 fromKind 台账搬到目标类型对应台账；o 为已合并好编辑字段的新对象。
+// 关键：保留单号，从源账删除 + 写入目标账，必须整包覆盖（普通推送按 id 合并不删源账；
+// 也不能写墓碑，否则目标账的同号单会被拉取时一起剔除）。
+function afRelocateOrder(fromKind, id, o, type) {
+  const arr = APP[AF_LEDGER_ARRAY[fromKind]] || [];
+  const idx = arr.findIndex(x => x.id === id);
+  if (idx < 0) return false;
+  const old = arr[idx];
+  const toKind = afLedgerOfType(type);
+  const next = Object.assign({}, old, o, {
+    orderType: type,
+    category: AF_LEDGER_LABEL[toKind],
+    statusRaw: ''
+  });
+  // 字段兼容：保内 <-> 保外共用客户/车辆/工程师时互相补齐，避免换账后详情大片空白
+  if ((fromKind === 'WN' && toKind === 'NW') || (fromKind === 'U' && toKind === 'NW')) {
+    next.signedCustomer = next.signedCustomer || next.customerName || '';
+    next.plateNumber = next.plateNumber || next.barcode || next.vehicleInfo || '';
+    next.repairEngineer = next.repairEngineer || next.engineer || '';
+    next.engineer = next.engineer || next.repairEngineer || '';
+  } else if ((fromKind === 'NW' && toKind === 'WN') || (fromKind === 'U' && toKind === 'WN')) {
+    next.customerName = next.customerName || next.signedCustomer || '';
+    next.vehicleInfo = next.vehicleInfo || next.barcode || next.plateNumber || '';
+    next.barcode = next.barcode || next.vehicleInfo;
+    next.engineer = next.engineer || next.repairEngineer || '';
+    next.repairEngineer = next.repairEngineer || next.engineer || '';
+  }
+  const hasEng = !!(next.engineer || next.repairEngineer);
+  next.status = afRelocateStatus(toKind, next, hasEng);
+  // 未分类池没有独立流转模板：清掉旧台账的模板戳，避免详情显示与状态不符
+  if (toKind === 'U') {
+    delete next.flowTemplateVersion;
+    delete next.flowTemplateEffectiveAt;
+  } else {
+    next.flowTemplateVersion = AFG.flowOf(toKind).version;
+    next.flowTemplateEffectiveAt = AFG.flowOf(toKind).effectiveAt;
+  }
+  AFG.appendAudit(next, {
+    action: 'relocate', from: AF_LEDGER_LABEL[fromKind] + (old.orderType ? '/' + old.orderType : ''),
+    to: AF_LEDGER_LABEL[toKind] + '/' + type, actor: ME,
+    note: '编辑工单类型后由' + AF_LEDGER_LABEL[fromKind] + '转入' + AF_LEDGER_LABEL[toKind] + '，状态 ' + next.status
+  });
+  arr.splice(idx, 1);
+  const target = APP[AF_LEDGER_ARRAY[toKind]] = APP[AF_LEDGER_ARRAY[toKind]] || [];
+  const dup = target.findIndex(x => x.id === id);
+  if (dup >= 0) target[dup] = next; else target.push(next);
+  return { kind: toKind, order: next };
+}
+
+// 保存生效后：若有跨账搬移，取消待发的普通推送，立即整包覆盖并收尾
+function afFinishRelocate(relocated) {
+  if (_syncTimer) { clearTimeout(_syncTimer); _syncTimer = null; }
+  afPushShared(true);
+  closeModal();
+  renderPage();
+  showUploadStatus('工单类型已改为「' + (relocated.order.orderType || '') + '」，已转入' + AF_LEDGER_LABEL[relocated.kind] + '台账', 'success');
+  const eng = relocated.order.engineer || relocated.order.repairEngineer || '';
+  if (eng) pushDispatchNotice(relocated.kind, relocated.order, eng, '工单已转入' + AF_LEDGER_LABEL[relocated.kind] + '台账');
+}
+
 // 归类会删掉待分类台账里的单：本机记墓碑（拉取时剔除），并立刻整包覆盖公共副本。
 const AF_DELETED_KEY = 'af_deleted_ids';
 function afMarkOrderClassified(id) {
@@ -2076,7 +2157,7 @@ function renderUnassigned(list) {
 function openOrderDetail(kind, id) {
   if (kind === 'WN') return viewWarranty(id);
   if (kind === 'NW') return viewNonWarranty(id);
-  return openUnclassifiedForm(id);
+  return viewUnclassified(id);
 }
 
 // 总览表格统一按登记日期倒序（最新在前）；无日期的排到最后，同类日期再按编号稳定排序。
@@ -2919,10 +3000,13 @@ function openWarrantyForm(id, kind) {
 
 // 编辑表单里选具体类型时，把用户真实选择同时写入隐藏字段与全局兜底。
 // 单靠 select.value 在缓存页面/自定义下拉里可能与用户所见不一致，导致「改了没生效」。
+// 保内/保外两套表单各有隐藏字段，一起写，避免切换表单时读到过期值。
 function afOnOrderTypeChange(sel) {
   const v = (sel && sel.value) || '待分类';
-  const hidden = document.getElementById('f_wn_orderType_picked');
-  if (hidden) hidden.value = v;
+  ['f_wn_orderType_picked', 'f_nw_orderType_picked'].forEach(id => {
+    const hidden = document.getElementById(id);
+    if (hidden) hidden.value = v;
+  });
   try { if (typeof window !== 'undefined') window.__afPickedOrderType = v; } catch (e) {}
 }
 
@@ -3012,6 +3096,15 @@ function saveUnclassifiedFull(editId) {
   }
 }
 
+// 工单类型三重取值：下拉当前值 → onchange 写入的隐藏字段 → 全局兜底 → 旧值。
+// 缓存页面或自定义下拉里 select.value 可能与用户所见不一致，导致「改了没生效」。
+function afReadFormOrderType(selectId, hiddenId, oldType) {
+  const sel = document.getElementById(selectId);
+  const hidden = document.getElementById(hiddenId);
+  return (sel && sel.value) || (hidden && hidden.value) ||
+    (typeof window !== 'undefined' && window.__afPickedOrderType) || oldType || '待分类';
+}
+
 function saveWarranty(editId) {
   const old = editId ? (afFindOrder('WN', editId) || {}) : {};
   const val = (id, fallback) => {
@@ -3025,7 +3118,7 @@ function saveWarranty(editId) {
     contact: val('f_wn_contact'),
     vehicleInfo: val('f_wn_vehicleInfo'),
     repairType: val('f_wn_repairType', '乘用车'),
-    orderType: val('f_wn_orderType', 'EU5检测'),
+    orderType: afReadFormOrderType('f_wn_orderType', 'f_wn_orderType_picked', old.orderType || 'EU5检测'),
     faultDesc: val('f_wn_faultDesc'),
     engineer: val('f_wn_engineer'),
     externalService: val('f_wn_externalService'),
@@ -3081,6 +3174,9 @@ function saveWarranty(editId) {
     });
     APP.unclassifiedOrders.push(u);
     saveData(APP);
+    // 从 WN 移出必须整包覆盖，普通推送按 id 合并不会删除源账记录
+    if (_syncTimer) { clearTimeout(_syncTimer); _syncTimer = null; }
+    afPushShared(true);
     closeModal();
     renderPage();
     showUploadStatus(editId ? '工单已更新并转入未分类' : '工单已登记为未分类，可在总览中归类到保内或保外', 'success');
@@ -3116,6 +3212,11 @@ function saveWarranty(editId) {
     APP.warrantyOrders.push(data);
   }
   saveData(APP);
+  // 工单类型属保外族（保外/非售后）：从保内账搬到保外账，详情/流程按新类型走
+  // 注意编辑时 data 未必带 id（字段合并进原对象），必须用 editId 定位源账记录。
+  const relocated = afLedgerOfType(data.orderType) === 'NW'
+    ? afRelocateOrder('WN', editId || data.id, data, data.orderType) : null;
+  if (relocated) return afFinishRelocate(relocated);
   closeModal();
   renderPage();
   // 建单时若已指定工程师，或编辑时更换了工程师，都视为派单，必须推送提醒
@@ -3171,6 +3272,18 @@ function openNonWarrantyForm(id) {
               <option value="乘用" ${o?.productType==='乘用'?'selected':''}>乘用</option>
               <option value="商用" ${o?.productType==='商用'?'selected':''}>商用</option>
             </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">工单类型<span class="optional">选具体类型并保存后自动归类</span></label>
+            <select class="form-select" id="f_nw_orderType" onchange="afOnOrderTypeChange(this)">
+              <option value="待分类" ${o?.orderType==='待分类'?'selected':''}>待分类</option>
+              <option value="EU5检测" ${o?.orderType==='EU5检测'?'selected':''}>EU5检测</option>
+              <option value="保内" ${o?.orderType==='保内'?'selected':''}>保内</option>
+              <option value="保外" ${(!o || !o.orderType || o.orderType==='保外')?'selected':''}>保外</option>
+              <option value="批改" ${o?.orderType==='批改'?'selected':''}>批改</option>
+              <option value="非售后" ${o?.orderType==='非售后'?'selected':''}>非售后</option>
+            </select>
+            <input type="hidden" id="f_nw_orderType_picked" value="${afEsc(o?.orderType || '保外')}">
           </div>
           <div class="form-group">
             <label class="form-label">项目类型</label>
@@ -3341,7 +3454,10 @@ function openNonWarrantyForm(id) {
 }
 
 function saveNonWarranty(editId) {
+  const oldOrder = editId ? (afFindNw(editId) || {}) : {};
+  const pickedType = afReadFormOrderType('f_nw_orderType', 'f_nw_orderType_picked', oldOrder.orderType || '保外');
   const data = {
+    orderType: pickedType,
     requestDate: document.getElementById('f_nw_requestDate').value,
     city: document.getElementById('f_nw_city').value,
     signedCustomer: document.getElementById('f_nw_signedCustomer').value,
@@ -3398,8 +3514,7 @@ function saveNonWarranty(editId) {
 
   let prevEngineer = '';
   if(editId) {
-    const oldOrder = afFindOrder('NW', editId);
-    prevEngineer = oldOrder ? (oldOrder.repairEngineer || '') : '';
+    prevEngineer = oldOrder.repairEngineer || '';
     const idx = afIndexOfNw(editId);
     if(idx >= 0) Object.assign(APP.nonWarrantyOrders[idx], data);
   } else {
@@ -3412,6 +3527,12 @@ function saveNonWarranty(editId) {
     APP.nonWarrantyOrders.push(data);
   }
   saveData(APP);
+  // 工单类型改到保外族以外的台账：跨账搬移，详情/流程按新类型走
+  const toKind = afLedgerOfType(data.orderType);
+  if (toKind !== 'NW') {
+    const relocated = afRelocateOrder('NW', editId || data.id, data, data.orderType);
+    if (relocated) return afFinishRelocate(relocated);
+  }
   closeModal();
   renderPage();
   if (data.repairEngineer && data.repairEngineer !== prevEngineer) {
@@ -3588,6 +3709,62 @@ function viewNonWarranty(id) {
       <button class="btn btn-outline" onclick="closeModal()">关闭</button>
     </div>
   `;
+  showModal(html);
+}
+
+// 待分类工单详情：点单号先看到这张展示页，底部放可操作按钮；点「编辑」才进表单。
+function viewUnclassified(id) {
+  const o = (APP.unclassifiedOrders || []).find(x => x.id === id);
+  if (!o) return;
+  if (!afCanSee('U', o)) return afDenied();
+  const readonly = AFG.isReadonly(ME.role);
+  const hasEng = !!(o.engineer || o.repairEngineer);
+  const eng = o.engineer || o.repairEngineer || '';
+  const uCanStart = hasEng && o.status === '待归类' && afCanEditStatus('U', o);
+  const actions = readonly ? '<span style="font-size:12px;color:var(--text-secondary)">只读岗位</span>' : `
+    ${uCanStart ? `<button class="btn btn-sm btn-primary" onclick="startUnclassifiedRepair('${afEsc(o.id)}')">开始维修</button>` : ''}
+    ${afCanSkipQuote() ? `<button class="btn btn-sm btn-outline" onclick="openUnclassifiedDispatchDialog('${afEsc(o.id)}')">${hasEng ? '改派工程师' : '派工'}</button>` : ''}
+    <button class="btn btn-sm btn-outline" onclick="openSpecifyTypeDialog('${afEsc(o.id)}')">指定类型</button>`;
+  const html = `
+    <div class="modal-header">
+      <div class="modal-title">待分类工单详情 - ${afEsc(o.id)}</div>
+      <button class="modal-close" onclick="closeModal()">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="detail-header">
+        <span class="detail-id">${afEsc(o.id)}</span>
+        <span class="badge badge-red">待分类</span>
+        ${afStatusPill('U', o)}
+      </div>
+      <div class="detail-section">
+        <div class="detail-section-title">📋 基本信息</div>
+        <div class="detail-grid">
+          <div class="detail-field"><div class="detail-field-label">登记日期</div><div class="detail-field-value">${afEsc(o.registerDate || '-')}</div></div>
+          <div class="detail-field"><div class="detail-field-label">客户名称</div><div class="detail-field-value">${afEsc(o.customerName || '-')}</div></div>
+          <div class="detail-field"><div class="detail-field-label">联系人</div><div class="detail-field-value">${afEsc(o.contact || '-')}</div></div>
+          <div class="detail-field"><div class="detail-field-label">车辆信息（Barcode/车牌号/VIN）</div><div class="detail-field-value">${afEsc(o.barcode || o.vehicleInfo || o.plateNumber || o.vin || '-')}</div></div>
+          <div class="detail-field"><div class="detail-field-label">维修类型</div><div class="detail-field-value">${afEsc(o.repairType || '-')}</div></div>
+          <div class="detail-field"><div class="detail-field-label">工单类型</div><div class="detail-field-value">${afEsc(o.orderType || '待分类')}</div></div>
+          <div class="detail-field"><div class="detail-field-label">责任工程师</div><div class="detail-field-value">${afEsc(eng || '-')}</div></div>
+          <div class="detail-field"><div class="detail-field-label">故障描述</div><div class="detail-field-value">${afEsc(o.faultDesc || '-')}</div></div>
+        </div>
+      </div>
+      ${siteFieldsDetailHtml(o)}
+      ${o.platformNote ? `<div class="detail-section"><div class="detail-section-title">📝 中台备注</div><div class="detail-field-value">${afEsc(o.platformNote)}</div></div>` : ''}
+      <div class="detail-section">
+        <div class="detail-section-title">📝 备注明细（全部）</div>
+        ${afNotesHtml(afNoteEntries('U', o))}
+      </div>
+      <div class="detail-section">
+        <div class="detail-section-title">🔍 操作留痕</div>
+        <div class="audit-list">${afAuditHtml(o)}</div>
+      </div>
+    </div>
+    <div class="modal-footer" style="flex-wrap:wrap">
+      <span style="margin-right:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center">${actions}</span>
+      ${readonly ? '' : `<button class="btn btn-outline" onclick="openUnclassifiedForm('${afEsc(o.id)}')">编辑</button>`}
+      <button class="btn btn-outline" onclick="closeModal()">关闭</button>
+    </div>`;
   showModal(html);
 }
 
