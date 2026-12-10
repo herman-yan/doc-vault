@@ -53,6 +53,23 @@ ok('保内表单渲染全部上门服务字段且标注选填', () => {
     'f_wn_contactPerson', 'f_wn_contactPhone', 'f_wn_repairSource']
     .forEach(id => assert.ok(html.indexOf('id="' + id + '"') >= 0, '保内表单缺 input ' + id));
   assert.ok(html.indexOf('选填') >= 0, '未标注选填');
+  const srcInput = html.match(/<input[^>]*id="f_wn_repairSource"[^>]*>/);
+  assert.ok(srcInput, '报修来源应为文本输入框');
+  assert.ok(srcInput[0].indexOf('type="text"') >= 0, '报修来源 type 应为 text');
+  assert.ok(html.indexOf('<select class="form-select" id="f_wn_repairSource"') < 0, '报修来源不应再是下拉框');
+});
+
+ok('报修来源为文本输入且可填写枚举外内容', () => {
+  T.openWarrantyForm();
+  T.ME = { name: '赵轩', role: 'ADMIN' };
+  get('f_wn_customerName').value = '文本来源客户';
+  get('f_wn_faultDesc').value = '故障';
+  get('f_wn_repairSource').value = '朋友介绍/门店二维码';
+  T.saveWarranty('');
+  const o = T.APP.warrantyOrders[T.APP.warrantyOrders.length - 1];
+  assert.strictEqual(o.repairSource, '朋友介绍/门店二维码');
+  T.openWarrantyForm(o.id);
+  assert.strictEqual(get('f_wn_repairSource').value, '朋友介绍/门店二维码');
 });
 
 ok('保外表单渲染字段（车牌号沿用原字段不重复）', () => {

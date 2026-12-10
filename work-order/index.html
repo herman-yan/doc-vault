@@ -2697,7 +2697,7 @@ const SITE_INFO_FIELDS = [
   { key: 'vehicleModel', label: '车辆型号', type: 'text', ph: '品牌 / 车型（可不填）', full: true },
   { key: 'contactPerson', label: '客户联系人', type: 'text', ph: '联系人姓名（可不填）' },
   { key: 'contactPhone', label: '联系电话', type: 'tel', ph: '手机号 / 座机（可不填）' },
-  { key: 'repairSource', label: '报修来源', type: 'select', options: ['', '客户来电', '企业微信', '中台派单', '4S店转介', '客户到店', '其他'] }
+  { key: 'repairSource', label: '报修来源', type: 'text', ph: '报修来源（可不填）' }
 ];
 
 function siteFieldsHtml(prefix, o, skipKeys) {
