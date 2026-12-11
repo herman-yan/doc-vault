@@ -210,6 +210,12 @@ tbody tr { cursor: pointer; }
 /* Actions in table */
 .action-group { display: flex; gap: 6px; align-items: center; flex-wrap: nowrap; }
 .action-group .btn { white-space: nowrap; flex: 0 0 auto; }
+/* 操作列固定列宽：按钮文案长短不同也逐列对齐，避免右边缘参差、行高塌陷。
+   第一个按钮是主动作（96px），其余为辅助动作（76px）；手机端单独收窄。 */
+.action-group > .btn, .action-group > .af-more-wrap > .btn {
+  width: 76px; padding-left: 0; padding-right: 0; justify-content: center;
+}
+.action-group > .btn:first-child { width: 96px; }
 /* 操作列分层：主动作外露，辅助/终止动作收进「更多」，避免每行按钮堆叠 */
 .btn-outline-primary { background: #fff; color: var(--primary); border: 1px solid var(--primary); }
 .btn-outline-primary:hover { background: #eff6ff; }
@@ -272,6 +278,8 @@ tbody tr { cursor: pointer; }
   table { font-size: 12px; min-width: 560px; }
   thead th, tbody td { padding: 8px; }
   .action-group { flex-wrap: wrap; }
+  .action-group > .btn, .action-group > .af-more-wrap > .btn { width: 68px; }
+  .action-group > .btn:first-child { width: 88px; }
   .pipeline-step { padding: 8px 12px; font-size: 12px; }
   .header { padding: 8px 10px; }
   .header h1 { font-size: 14px; }
@@ -1754,6 +1762,11 @@ function saveEngineerNote(kind, id) {
   showUploadStatus('工程师备注已保存，后续接手人可在详情中查看', 'success');
 }
 
+// 按钮显示层缩写：只缩短文案以适应固定列宽，状态机/审计/弹窗标题仍用完整标签。
+function afActionButtonLabel(t) {
+  return String((t && t.label) || '').replace('(技师自检)', '');
+}
+
 function afActionButtons(kind, o) {
   let acts = AFG.actionable(kind, o, ME);
   // 非售后单不走保外报价：隐藏「客户确认报价」，只留派工入口；按钮文案改为「派工」。
@@ -1797,7 +1810,7 @@ function afActionButtons(kind, o) {
   if (promoted) main.push(`<button class="btn btn-sm btn-outline" onclick="${promoted.onclick}">${afEsc(promoted.label)}</button>`);
   primary.forEach((t, i) => {
     const cls = i === 0 ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-outline-primary';
-    main.push(`<button class="${cls}" onclick="afOpenAction('${kind}','${id}','${t.action}')">${afEsc(t.label)}</button>`);
+    main.push(`<button class="${cls}" onclick="afOpenAction('${kind}','${id}','${t.action}')" title="${afEsc(t.label)}">${afEsc(afActionButtonLabel(t))}</button>`);
   });
 
   const menu = extra.concat(secondary.map(t => ({
