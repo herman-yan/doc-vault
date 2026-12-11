@@ -1764,6 +1764,11 @@ function afActionButtons(kind, o) {
   const extra = [];
   const id = afEsc(o.id);
   const st = AFG.normalizeStatus(kind, o && o.status);
+  // 已终止工单没有流转动作，原来操作列整格空白、行高塌陷导致列不对齐。
+  // 补一个「查看终止原因」按钮占位：既能对齐，也能直接回放终止时的原因与操作人。
+  if (st === '已终止' || /终止|取消|作废/.test(String((o && o.status) || ''))) {
+    return `<button class="btn btn-sm btn-outline" onclick="viewTerminateReason('${kind}','${id}')" title="查看终止原因与操作留痕">查看终止原因</button>`;
+  }
   // 辅助动作：工程师接单后即可记录待料/工序进度，不必等到开工；管理员同样可代填。
   if (['已接单', '在修'].indexOf(st) >= 0 && !AFG.isReadonly(ME.role) &&
       ['TECHNICIAN', 'DISPATCHER', 'ADMIN'].indexOf(ME.role) >= 0) {
@@ -1805,6 +1810,52 @@ function afActionButtons(kind, o) {
     <button type="button" class="btn btn-sm btn-outline af-more-btn" onclick="afToggleMore(this,event)" title="更多操作">更多 <span class="af-caret">▾</span></button>
     <span class="af-more-menu">${menu.map(m => `<button type="button" class="af-menu-item${m.tone ? ' danger' : ''}" onclick="${m.onclick}">${afEsc(m.label)}</button>`).join('')}</span>
   </span>`;
+}
+
+// 终止原因回放：取审计链里最后一条终止留痕（action=cancel 或 to=已终止），
+// 完整展示原因/备注/操作人/时间；历史单没有留痕时明确说明，不编造原因。
+function afTerminateFacts(o) {
+  const audit = (o && Array.isArray(o.audit)) ? o.audit : [];
+  const hits = audit.filter(a => a && (a.action === 'cancel' || /终止|取消|作废/.test(String(a.to || ''))));
+  const last = hits.length ? hits[hits.length - 1] : null;
+  const actor = last && last.actor
+    ? (typeof last.actor === 'string' ? last.actor : (last.actor.name || ''))
+    : '';
+  return {
+    last: last,
+    reason: last ? String(last.reason || '') : '',
+    note: last ? String(last.note || '') : '',
+    actor: actor,
+    at: last ? String(last.at || '') : ''
+  };
+}
+
+function viewTerminateReason(kind, id) {
+  const arr = kind === 'WN' ? APP.warrantyOrders
+    : kind === 'U' ? APP.unclassifiedOrders
+    : APP.nonWarrantyOrders;
+  const o = (arr || []).find(x => x.id === id);
+  if (!o) return showUploadStatus('未找到该工单，可能已被删除或同步覆盖', 'error');
+  const f = afTerminateFacts(o);
+  const reasonHtml = f.reason
+    ? afEsc(f.reason).replace(/\n/g, '<br>')
+    : '<span style="color:var(--text-secondary)">该单未记录终止原因（历史单据或终止时未填写）</span>';
+  const at = f.at ? afEsc(f.at.replace('T', ' ').slice(0, 16)) : '-';
+  const actor = f.actor ? afEsc(f.actor) : '-';
+  const noteHtml = (f.note && f.note !== f.reason)
+    ? `<div class="qc-fact"><b>操作备注</b>：${afEsc(f.note).replace(/\n/g, '<br>')}</div>` : '';
+  const html = `
+    <div class="modal-header"><div class="modal-title">查看终止原因 - ${afEsc(o.id || id)}</div>
+      <button class="modal-close" onclick="closeModal()">&times;</button></div>
+    <div class="modal-body">
+      <div class="qc-fact"><b>工单状态</b>：${afEsc(afStatusText(kind, o))}　<b>终止日期</b>：${afEsc(o.cancelledDate || '-')}</div>
+      <div class="form-group full"><label class="form-label">终止原因</label>
+        <div class="detail-field-value" style="white-space:pre-wrap;line-height:1.7">${reasonHtml}</div></div>
+      <div class="qc-fact"><b>操作人</b>：${actor}　<b>操作时间</b>：${at}</div>
+      ${noteHtml}
+    </div>
+    <div class="modal-footer"><button class="btn btn-primary" onclick="closeModal()">知道了</button></div>`;
+  showModal(html);
 }
 
 function afToggleMore(btn, ev) {
@@ -2160,10 +2211,21 @@ function openOrderDetail(kind, id) {
   return viewUnclassified(id);
 }
 
-// 总览表格统一按登记日期倒序（最新在前）；无日期的排到最后，同类日期再按编号稳定排序。
+// 终止工单统一沉底：终态不再占用视线，非终止工单仍按登记日期倒序。
+// 一眼看去最上面就是当前要处理的单，已终止的单想查时往下翻或用状态筛选。
+function afIsTerminated(x) {
+  if (!x || !x.o) return false;
+  const norm = AFG.normalizeStatus(x.kind, x.o.status);
+  return norm === '已终止' || /终止|取消|作废/.test(String(afDisplayStatus(x) || ''));
+}
+
+// 总览表格：① 终止工单沉底；② 其余按登记日期倒序（最新在前）；
+// ③ 无日期的排到本组最后，同类日期再按编号倒序稳定排序。
 // 放在渲染层做，初始加载与筛选后都能保持同一口径。
 function afSortByRegisterDateDesc(list) {
   return (list || []).slice().sort((a, b) => {
+    const ta = afIsTerminated(a) ? 1 : 0, tb = afIsTerminated(b) ? 1 : 0;
+    if (ta !== tb) return ta - tb; // 终止沉底，非终止保持时间倒序
     const da = String((a.o && (a.o.registerDate || a.o.requestDate)) || '');
     const db = String((b.o && (b.o.registerDate || b.o.requestDate)) || '');
     if (da && db && da !== db) return db.localeCompare(da); // 倒序：大的在前
@@ -2184,7 +2246,8 @@ function renderAllRows(list) {
     // 开始维修优先于「指定类型」；派工/改派仅调度管理员可见。
     const uStatus = o.status || '待归类';
     const uCanStart = o.engineer && uStatus === '待归类' && afCanEditStatus('U', o);
-    const actions = x.kind === 'U'
+    // 终止工单（含未分类台账里的历史终止单）统一走「查看终止原因」按钮，操作列不再空白。
+    const actions = afIsTerminated(x) ? afActionButtons(x.kind, o) : x.kind === 'U'
       ? (AFG.isReadonly(ME.role)
           ? '<span style="font-size:12px;color:var(--text-secondary)">只读岗位</span>'
           : `${uCanStart ? `<button class="btn btn-sm btn-primary" onclick="startUnclassifiedRepair('${afEsc(o.id)}')" title="已派工程师，先开工，类型稍后再定">开始维修</button>` : ''}
@@ -4161,9 +4224,22 @@ function addEngineer() {
 
 function removeEngineer(name) {
   if(!confirm(`确认移除工程师「${name}」？`)) return;
+  // 删除必须整包覆盖：服务端按 id 合并时把空名单当成「未提交」，普通推送会让被删的人
+  // 在下次拉取时复活（与跨账搬移、清空台账同一类问题）。force 让删除立即传播到所有设备。
   APP.engineers = APP.engineers.filter(e => e !== name);
   saveData(APP);
-  renderPage();
+  afPushShared(true).then(r => {
+    if (r && r.ok) {
+      // 若该姓名同时是启用的维修技师账号，仍会从权限管理账号池重新出现在派单下拉，
+      // 明确告知管理员去停用账号，避免「移除后又出现」的第二种来源。
+      let fromAccount = false;
+      try { fromAccount = (typeof AUTH !== 'undefined' && AUTH.list ? AUTH.list() : []).some(a => a && a.name === name && a.active !== false && a.role === 'TECHNICIAN'); } catch (e) {}
+      showUploadStatus('已移除工程师「' + name + '」并同步' + (fromAccount ? '；该姓名仍是启用的维修技师账号，请到「权限管理」停用账号以彻底移除' : ''), 'success');
+    } else {
+      showUploadStatus('已在本机移除，但云端同步失败：' + ((r && r.msg) || '未知错误'), 'error');
+    }
+    renderPage();
+  });
 }
 
 // ===== EXPORT =====
