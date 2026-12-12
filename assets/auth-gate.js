@@ -191,8 +191,8 @@
     q: '',
     target: '',
     draft: null,
-    add: { name: '', role: 'REPORTER', err: '' },
-    self: { old: '', err: '', ok: '' },
+    add: { name: '', role: 'REPORTER', pwd: '', err: '' },
+    self: { old: '', newPwd: '', newPwd2: '', err: '', ok: '' },
     msg: '', msgType: ''
   };
 
@@ -448,7 +448,7 @@
     panel.view = panel.kind === 'manage' ? 'list' : 'self';
     panel.q = '';
     panel.msg = ''; panel.msgType = '';
-    panel.self = { old: '', err: '', ok: '' };
+    panel.self = { old: '', newPwd: '', newPwd2: '', err: '', ok: '' };
     if (panel.kind === 'self') panel.target = cur.name;
     renderPanel();
     var el = panelEl();
@@ -465,7 +465,7 @@
     panel.kind = 'self';
     panel.view = 'self';
     panel.target = cur.name;
-    panel.self = { old: '', err: '', ok: '' };
+    panel.self = { old: '', newPwd: '', newPwd2: '', err: '', ok: '' };
     renderPanel();
     var el = panelEl();
     if (el && el.classList) el.classList.add('show');
@@ -477,7 +477,8 @@
       pages: (a.pages && a.pages.length) ? a.pages.slice() : [],
       scope: AUTH.effectiveScope(a),
       admin: !!a.admin,
-      active: !!a.active
+      active: !!a.active,
+      pwd: ''
     };
   }
 
@@ -591,7 +592,7 @@
       '<div class="njp-sec">' +
         '<div class="njp-sec-h">登录口令<span class="njg-tip">' + (a.pwd ? '已设置' : '未设置，该账号当前无法登录') + '</span></div>' +
         '<div class="njp-field">' +
-          '<input class="njg-input" id="njpNewPwd" type="password" placeholder="输入新口令（至少 4 位）">' +
+          '<input class="njg-input" id="njpNewPwd" type="password" placeholder="输入新口令（至少 4 位）" value="' + esc(d.pwd || '') + '">' +
           '<button class="njp-mini p" type="button" onclick="NJ_GATE.pSetPwd()">设置口令</button>' +
           (a.pwd ? '<button class="njp-mini" type="button" onclick="NJ_GATE.pClearPwd()">清除口令</button>' : '') +
         '</div>' +
@@ -630,7 +631,7 @@
           : '<div class="njg-tip" style="margin-bottom:9px">台账名单里的人都已建账号，可直接手动输入新同事姓名。</div>') +
         '<input class="njg-input" id="njpAddName" type="text" inputmode="text" lang="zh-CN"' +
         ' autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"' +
-        ' placeholder="或手动输入姓名" value="' + esc(d.name) + '">' +
+        ' placeholder="或手动输入姓名" value="' + esc(d.name || '') + '">' +
       '</div>' +
       '<div class="njp-sec">' +
         '<div class="njp-sec-h">岗位<span class="njg-tip">决定默认可见页面与数据口径</span></div>' +
@@ -638,7 +639,7 @@
       '</div>' +
       '<div class="njp-sec">' +
         '<div class="njp-sec-h">初始口令<span class="njg-tip">留空则暂不能登录，之后可再设置</span></div>' +
-        '<input class="njg-input" id="njpAddPwd" type="password" placeholder="初始登录口令（至少 4 位）">' +
+        '<input class="njg-input" id="njpAddPwd" type="password" placeholder="初始登录口令（至少 4 位）" value="' + esc(d.pwd || '') + '">' +
       '</div>' +
       '</div>' +
       '<div class="njp-foot">' +
@@ -658,10 +659,10 @@
       '<div class="njg-tip" style="margin-bottom:12px">当前账号：<b>' + esc(a ? a.name : '') + '</b> · ' + esc(a ? roleLabel(a.role) : '') + '</div>' +
       '<div class="njp-sec">' +
         '<div class="njp-sec-h">修改我的登录口令</div>' +
-        '<input class="njg-input" id="njpSelfOld" type="password" placeholder="当前口令">' +
-        '<input class="njg-input" id="njpSelfNew" type="password" placeholder="新口令（至少 4 位）" style="margin-top:8px">' +
+        '<input class="njg-input" id="njpSelfOld" type="password" placeholder="当前口令" value="' + esc(s.old || '') + '">' +
+        '<input class="njg-input" id="njpSelfNew" type="password" placeholder="新口令（至少 4 位）" style="margin-top:8px" value="' + esc(s.newPwd || '') + '">' +
         '<input class="njg-input" id="njpSelfNew2" type="password" placeholder="再输入一次新口令" style="margin-top:8px"' +
-          ' onkeydown="if(event.key===\'Enter\'){NJ_GATE.selfSave();}">' +
+          ' value="' + esc(s.newPwd2 || '') + '" onkeydown="if(event.key===\'Enter\'){NJ_GATE.selfSave();}">' +
         '<button class="njp-btn njp-btn-p" type="button" style="margin-top:12px" onclick="NJ_GATE.selfSave()">确认修改</button>' +
         (s.err ? '<div class="njg-err" style="text-align:left">' + esc(s.err) + '</div>' : '') +
         (s.ok ? '<div class="njg-ok" style="text-align:left">' + esc(s.ok) + '</div>' : '') +
@@ -673,10 +674,31 @@
       '</div>';
   }
 
+  // 渲染前把用户已输入但未提交的内容存回 draft：面板里任何开关（岗位/可见页/范围/
+  // 管理员/启用）都会整块重建 DOM，若输入框没有 value 回填，用户填到一半的内容会丢失。
+  // 统一在这里兜底，新增/编辑/自助改口令三条路径都覆盖。
+  function keepTyping() {
+    function val(id) { var e = doc.getElementById(id); return e ? String(e.value || '') : null; }
+    if (panel.view === 'add') {
+      var name = val('njpAddName'), pwd = val('njpAddPwd');
+      if (name !== null) panel.add.name = name;
+      if (pwd !== null) panel.add.pwd = pwd;
+    } else if (panel.view === 'edit' && panel.draft) {
+      var np = val('njpNewPwd');
+      if (np !== null) panel.draft.pwd = np;
+    } else if ((panel.kind === 'self' || panel.view === 'self')) {
+      var so = val('njpSelfOld'), sn = val('njpSelfNew'), sn2 = val('njpSelfNew2');
+      if (so !== null) panel.self.old = so;
+      if (sn !== null) panel.self.newPwd = sn;
+      if (sn2 !== null) panel.self.newPwd2 = sn2;
+    }
+  }
+
   function renderPanel() {
     injectStyle();
     var el = panelEl();
     if (!el) return;
+    keepTyping();
     var isSelf = panel.kind === 'self' || panel.view === 'self';
     var body;
     if (isSelf) body = selfHtml();
@@ -766,7 +788,7 @@
     openChangePwd: openChangePwd,
     closePanel: closePanel,
     pFilter: function (q) { panel.q = String(q || ''); renderPanel(); },
-    pAddView: function () { panel.view = 'add'; panel.add = { name: '', role: 'REPORTER', err: '' }; panel.msg = ''; renderPanel(); },
+    pAddView: function () { panel.view = 'add'; panel.add = { name: '', role: 'REPORTER', pwd: '', err: '' }; panel.msg = ''; renderPanel(); },
     pBack: function () { panel.view = 'list'; panel.msg = ''; renderPanel(); },
     pEdit: function (name) {
       var a = AUTH.get(name);
@@ -800,7 +822,12 @@
     pScope: function (s) { if (panel.draft) { panel.draft.scope = s; renderPanel(); } },
     pSetPwd: function () {
       var inp = doc.getElementById('njpNewPwd');
-      var r = AUTH.setPassword(panel.target, inp ? String(inp.value || '') : '', undefined);
+      var v = inp ? String(inp.value || '') : String((panel.draft && panel.draft.pwd) || '');
+      var r = AUTH.setPassword(panel.target, v, undefined);
+      if (r.ok) {
+        if (panel.draft) panel.draft.pwd = '';
+        if (inp) inp.value = '';   // 成功后清掉明文，keepTyping 回填时才不会残留
+      }
       panel.msg = r.ok ? '口令已更新，请转告该同事' : r.error;
       panel.msgType = r.ok ? 'ok' : 'err';
       renderPanel();
@@ -842,17 +869,23 @@
       panel.msg = ''; panel.msgType = '';
       renderPanel();
     },
-    aPick: function (n) { panel.add.name = n; renderPanel(); },
+    aPick: function (n) {
+      panel.add.name = n;
+      var inp = doc.getElementById('njpAddName');
+      if (inp) inp.value = n;   // 同步 DOM，避免 keepTyping 用旧值覆盖刚选的候选
+      renderPanel();
+    },
     aRole: function (r) { panel.add.role = r; renderPanel(); },
     aSave: function () {
       var inp = doc.getElementById('njpAddName');
-      var name = inp ? String(inp.value || '').trim() : '';
-      if (!name) name = panel.add.name;
+      // 输入框存在时以它的当前值为准（包括用户主动清空的空值），不回退到旧草稿；
+      // 仅在无输入框的环境下才用草稿值。
+      var name = inp ? String(inp.value || '').trim() : String(panel.add.name || '').trim();
       var pwdInp = doc.getElementById('njpAddPwd');
-      var pwd = pwdInp ? String(pwdInp.value || '') : '';
+      var pwd = pwdInp ? String(pwdInp.value || '') : String(panel.add.pwd || '');
       var r = AUTH.add(name, panel.add.role, { password: pwd || undefined });
       if (!r.ok) { panel.add.err = r.error; renderPanel(); return; }
-      panel.add = { name: '', role: 'REPORTER', err: '' };
+      panel.add = { name: '', role: 'REPORTER', pwd: '', err: '' };
       panel.view = 'list';
       panel.msg = '已创建账号「' + name + '」'; panel.msgType = 'ok';
       renderPanel();
@@ -866,11 +899,18 @@
       var vOld = o ? String(o.value || '') : '';
       var vNew = n ? String(n.value || '') : '';
       var vNew2 = n2 ? String(n2.value || '') : '';
+      vNew = n ? String(n.value || '') : String(panel.self.newPwd || '');
+      vNew2 = n2 ? String(n2.value || '') : String(panel.self.newPwd2 || '');
+      vOld = o ? String(o.value || '') : String(panel.self.old || '');
       if (!vNew || vNew.length < 4) { panel.self.err = '新口令至少 4 位'; panel.self.ok = ''; renderPanel(); return; }
       if (vNew !== vNew2) { panel.self.err = '两次输入的新口令不一致'; panel.self.ok = ''; renderPanel(); return; }
       var r = AUTH.setPassword(cur.name, vNew, vOld);
       if (!r.ok) { panel.self.err = r.error; panel.self.ok = ''; }
-      else { panel.self.err = ''; panel.self.ok = '口令已修改，下次请用新口令登录'; }
+      else {
+        // 成功后清掉三个输入框明文，keepTyping 回填时才不会残留旧口令
+        if (o) o.value = ''; if (n) n.value = ''; if (n2) n2.value = '';
+        panel.self = { old: '', newPwd: '', newPwd2: '', err: '', ok: '口令已修改，下次请用新口令登录' };
+      }
       renderPanel();
     },
 
