@@ -420,7 +420,9 @@ function getDefaultData() {
     warrantyOrders: [],   // 保内工单（底层口径保留）
     nonWarrantyOrders: [], // 保外工单（底层口径保留）
     unclassifiedOrders: [], // 导入时无法判定保内/保外的行，等待人工归类
-    engineers: ['刘珍','罗永豪','刘星彤','段宇航','杨国志','张峻','李恩浩','李旭东','周大伟','王子辉','苏越','张高丰','张祥英','马迪','张垚','何旭栋','吴孔亮','王超杰','穆乃平','陈朝辉','赵唯','王效祖'],
+    // 已移除的工程师不在此处播种；删除时写入 af_namebook.hidden 作为跨设备墓碑，
+    // afEngineerPool() 会据墓碑过滤。切勿把已删除的人加回这里，否则新设备/清缓存会重新播种。
+    engineers: ['刘珍','刘星彤','段宇航','杨国志','张峻','李恩浩','李旭东','周大伟','王子辉','苏越','张高丰','张祥英','马迪','张垚','何旭栋','吴孔亮','王超杰','穆乃平','陈朝辉','赵唯','王效祖'],
     reporters: ['周字欢','刘程程','董慧莹','王鹏','赵轩'],
     warehouseLogs: [],
     idCounters: { wn: 0, nw: 0, wh: 0 }
@@ -778,11 +780,17 @@ function afShowSyncStatus(msg, type) {
 function afEngineerPool() {
   const out = [];
   const seen = Object.create(null);
+  // 删除工程师时写入 af_namebook.hidden 作为跨设备墓碑（服务端按名字并集合并、永不清空）。
+  // 任何来源（内置名单/技师账号/旧设备回灌）的名字，只要在墓碑里就一律不进池——
+  // 这样删掉的人在所有设备的派单下拉、工程师管理页都不会再出现。
+  let tomb = [];
+  try { tomb = (AFG.getNameBook().hidden || []).map(n => AFG.normName(n)).filter(Boolean); } catch (e) {}
   const add = (n) => {
     const name = String(n == null ? '' : n).trim();
     if (!name) return;
     const key = (typeof AFG !== 'undefined' && AFG.normName) ? AFG.normName(name) : name;
     if (!key || seen[key]) return;
+    if (tomb.indexOf(key) >= 0) return; // 已删除（墓碑），永久过滤
     seen[key] = 1;
     out.push(name);
   };
@@ -793,6 +801,21 @@ function afEngineerPool() {
     }
   } catch (e) { /* 账号模块不可用时退回内置名单 */ }
   return out;
+}
+
+// 把某人标记/取消标记为「已删除工程师」墓碑。返回是否发生变化。
+function afSetEngineerTombstone(name, removed) {
+  try {
+    const book = AFG.getNameBook();
+    const hidden = (book.hidden || []).slice();
+    const key = AFG.normName(name);
+    const at = hidden.findIndex(h => AFG.normName(h) === key);
+    if (removed && at < 0) hidden.push(name);
+    else if (!removed && at >= 0) hidden.splice(at, 1);
+    else return false;
+    AFG.setNameBook({ extra: book.extra || [], hidden: hidden });
+    return true;
+  } catch (e) { return false; }
 }
 
 // 账号库、人员名单任一被修改，也推送到公共副本；账号变更可能改变工程师池，顺带刷新当前页
@@ -4296,27 +4319,29 @@ function renderEngineers() {
 }
 
 function addEngineer() {
-  const name = prompt('输入工程师姓名：');
-  if(name && !APP.engineers.includes(name)) {
-    APP.engineers.push(name);
-    saveData(APP);
-    renderPage();
-  }
+  const name = (prompt('输入工程师姓名：') || '').trim();
+  if (!name) return;
+  if (afEngineerPool().indexOf(name) < 0 && !APP.engineers.includes(name)) APP.engineers.push(name);
+  // 重新添加同名工程师时清除墓碑，否则会被 afEngineerPool() 继续过滤、加了也不显示
+  afSetEngineerTombstone(name, false);
+  saveData(APP);
+  afPushShared(true); // 墓碑变更必须整包传播，避免旧设备把墓碑合并回去
+  renderPage();
 }
 
 function removeEngineer(name) {
-  if(!confirm(`确认移除工程师「${name}」？`)) return;
-  // 删除必须整包覆盖：服务端按 id 合并时把空名单当成「未提交」，普通推送会让被删的人
-  // 在下次拉取时复活（与跨账搬移、清空台账同一类问题）。force 让删除立即传播到所有设备。
+  if(!confirm(`确认移除工程师「${name}」？移除后该姓名将从所有设备的派单下拉与工程师列表永久消失。`)) return;
+  // 根治复活：服务端对 engineers 名单是「提交方非空优先」，仅靠 force 整包覆盖挡不住
+  // 另一台还开着旧页面的设备下次普通同步把含此人的旧名单回灌。因此写入跨设备墓碑
+  // af_namebook.hidden（服务端按名字并集合并、永不清空），afEngineerPool() 永久过滤。
   APP.engineers = APP.engineers.filter(e => e !== name);
+  afSetEngineerTombstone(name, true); // 写墓碑；AFG.onNameBookChange 会触发同步
   saveData(APP);
   afPushShared(true).then(r => {
     if (r && r.ok) {
-      // 若该姓名同时是启用的维修技师账号，仍会从权限管理账号池重新出现在派单下拉，
-      // 明确告知管理员去停用账号，避免「移除后又出现」的第二种来源。
-      let fromAccount = false;
-      try { fromAccount = (typeof AUTH !== 'undefined' && AUTH.list ? AUTH.list() : []).some(a => a && a.name === name && a.active !== false && a.role === 'TECHNICIAN'); } catch (e) {}
-      showUploadStatus('已移除工程师「' + name + '」并同步' + (fromAccount ? '；该姓名仍是启用的维修技师账号，请到「权限管理」停用账号以彻底移除' : ''), 'success');
+      // 墓碑兜底：即使该姓名还是启用的维修技师账号，afEngineerPool() 也会因墓碑过滤掉他，
+      // 无需再提示管理员停用账号；但账号本身仍在 nj_accounts，可到权限管理按需停用。
+      showUploadStatus('已移除工程师「' + name + '」并写入删除标记，所有设备刷新后将不再显示', 'success');
     } else {
       showUploadStatus('已在本机移除，但云端同步失败：' + ((r && r.msg) || '未知错误'), 'error');
     }
