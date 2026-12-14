@@ -1541,8 +1541,9 @@ function afNoteEntries(kind, o) {
   add('业务复盘', o.reviewNote, '', '');
   add('备注', o.remark, '', '');
   (o.transferRequests || []).forEach(r => {
-    add('协同申请原因', r.reason, r.from, r.at);
-    add('协同审批说明', r.decisionNote, r.decidedBy, r.decidedAt);
+    const label = afTransferLabel(r.type);
+    add(label + '申请原因', '（' + r.from + ' → ' + r.to + '）' + r.reason, r.from, r.at);
+    add(label + '审批说明', r.decisionNote, r.decidedBy, r.decidedAt);
   });
   if (o.qc && o.qc.rejectedBy) add('质检驳回原因', o.qc.rejectedBy.reason, o.qc.rejectedBy.name, o.qc.rejectedBy.at);
   (o.audit || []).forEach(a => {
@@ -1612,7 +1613,9 @@ function openAllNotes() {
   renderAllNotesBody();
 }
 
-// ===== 一单双工程师：工程师提报协同申请，管理员批准后新增协同工程师 =====
+// ===== 一单双工程师：工程师提报协同/改派申请，管理员批准后调整工程师 =====
+// 协同(collab)：主修不变、新人加入协同；改派(reassign)：新人接任主修、原主修转协同。
+// 两类共用审批流与待审批区，用 req.type 区分；终止单改派审批通过后复活。
 function afEngineerNames(kind, o) {
   const arr = [o && (kind === 'WN' ? o.engineer : o.repairEngineer)].concat((o && o.coEngineers) || []);
   return arr.filter(Boolean);
@@ -1628,15 +1631,28 @@ function afPendingTransfers() {
   return out;
 }
 
-function openTransferRequest(kind, id) {
+// 协同 / 改派两种申请：性质不同但共用一套审批流，用 type 区分。
+// collab（协同）：主修不变，新人加入协同；reassign（改派）：新人接任主修，原主修降为协同继续共同完成。
+function afTransferLabel(type) { return type === 'reassign' ? '改派' : '协同'; }
+function openTransferRequest(kind, id, type) {
   const o = afFindOrder(kind, id);
   if (!o) return;
+  type = type === 'reassign' ? 'reassign' : 'collab';
+  const isRe = type === 'reassign';
+  const isTerminated = AFG.normalizeStatus(kind, o && o.status) === '已终止' || /终止|取消|作废/.test(String((o && o.status) || ''));
   const busy = afEngineerNames(kind, o);
   const candidates = afEngineerPool().filter(e => busy.indexOf(e) < 0);
+  const explain = isRe
+    ? '提交后由管理员审批；批准后新工程师接任主修工程师，原主修转为协同继续共同完成。'
+    : '提交后由管理员审批；批准后新工程师作为协同工程师加入本单，与原工程师共同完成。';
+  const terminatedTip = isTerminated
+    ? '<div class="qc-fact" style="border-color:var(--status-warning);background:var(--status-warning-surface)">该工单已终止。改派审批通过后将被<b>复活</b>，回到可继续处理的状态，请确认确需重启此单。</div>'
+    : '';
   showModal(`
-    <div class="modal-header"><div class="modal-title">申请协同转单 - ${afEsc(o.id)}</div><button class="modal-close" onclick="closeModal()">&times;</button></div>
+    <div class="modal-header"><div class="modal-title">申请${isRe ? '改派' : '协同转单'} - ${afEsc(o.id)}</div><button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div class="modal-body">
-      <div class="qc-fact">当前工程师：<b>${afEsc(busy.join('、') || '未指定')}</b>。提交后由管理员审批；批准后新工程师作为协同工程师加入本单，两人共同完成。</div>
+      <div class="qc-fact">当前工程师：<b>${afEsc(busy.join('、') || '未指定')}</b>。${explain}</div>
+      ${terminatedTip}
       <div class="form-group full" style="margin-top:10px">
         <label class="form-label">接手工程师<span class="required">*</span></label>
         <select class="form-select" id="tr_to">
@@ -1651,48 +1667,66 @@ function openTransferRequest(kind, id) {
     </div>
     <div class="modal-footer">
       <button class="btn btn-outline" onclick="closeModal()">取消</button>
-      <button class="btn btn-primary" onclick="submitTransferRequest('${kind}','${afEsc(o.id)}')">提交申请</button>
+      <button class="btn btn-primary" onclick="submitTransferRequest('${kind}','${afEsc(o.id)}','${type}')">提交申请</button>
     </div>`);
 }
 
-function submitTransferRequest(kind, id) {
+function submitTransferRequest(kind, id, type) {
   const o = afFindOrder(kind, id);
   if (!o) return;
+  type = type === 'reassign' ? 'reassign' : 'collab';
+  const label = afTransferLabel(type);
   const to = (document.getElementById('tr_to') || {}).value || '';
   const reason = ((document.getElementById('tr_reason') || {}).value || '').trim();
   if (!to || !reason) { alert('请选择接手工程师并填写申请原因'); return; }
   o.transferRequests = o.transferRequests || [];
   o.transferRequests.unshift({
     id: 'TR-' + String(Date.now()).slice(-8),
-    from: ME.name, to: to, reason: reason,
+    type: type, from: ME.name, to: to, reason: reason,
     at: new Date().toISOString(), status: '待审批'
   });
-  AFG.appendAudit(o, { action: 'transfer_request', from: o.status, to: o.status, actor: ME, note: '申请 ' + to + ' 协同：' + reason });
+  AFG.appendAudit(o, { action: 'transfer_request', from: o.status, to: o.status, actor: ME,
+    note: '申请 ' + to + ' ' + label + '：' + reason });
   saveData(APP);
   closeModal();
   renderPage();
-  showUploadStatus('协同申请已提交，等待管理员审批', 'success');
+  showUploadStatus(label + '申请已提交，等待管理员审批', 'success');
 }
 
 function afRenderTransferRequests(list) {
-  if (!list.length) return '<div style="color:var(--text-secondary);font-size:13px;padding:6px 2px">✅ 暂无待审批的协同申请</div>';
+  if (!list.length) return '<div style="color:var(--text-secondary);font-size:13px;padding:6px 2px">✅ 暂无待审批的协同/改派申请</div>';
   return '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px">' +
-    list.slice(0, 20).map(x => `
+    list.slice(0, 20).map(x => {
+      const label = afTransferLabel(x.req.type);
+      const re = x.req.type === 'reassign';
+      const term = AFG.normalizeStatus(x.kind, x.o && x.o.status) === '已终止' || /终止|取消|作废/.test(String((x.o && x.o.status) || ''));
+      return `
       <div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px">
-        <div style="font-weight:600;font-size:13px">${afEsc(x.o.id)} · ${afEsc(x.req.from)} → ${afEsc(x.req.to)}</div>
+        <div style="font-weight:600;font-size:13px">${re ? '<span class="njp-tag" style="background:var(--status-warning-surface);color:var(--status-warning)">改派</span> ' : '<span class="njp-tag">协同</span> '}${afEsc(x.o.id)} · ${afEsc(x.req.from)} → ${afEsc(x.req.to)}</div>
+        ${term ? '<div style="font-size:12px;color:var(--status-warning);margin-top:4px">⚠ 该单已终止，批准后将复活</div>' : ''}
         <div style="font-size:12px;color:var(--text-secondary);margin-top:5px">${afEsc(x.req.reason)}</div>
         <div style="font-size:12px;margin-top:7px;display:flex;gap:6px">
-          <button class="btn btn-sm btn-primary" onclick="openTransferDecision('${x.kind}','${afEsc(x.o.id)}','${afEsc(x.req.id)}',true)">批准协同</button>
+          <button class="btn btn-sm btn-primary" onclick="openTransferDecision('${x.kind}','${afEsc(x.o.id)}','${afEsc(x.req.id)}',true)">批准${label}</button>
           <button class="btn btn-sm btn-outline" onclick="openTransferDecision('${x.kind}','${afEsc(x.o.id)}','${afEsc(x.req.id)}',false)">驳回</button>
         </div>
-      </div>`).join('') + '</div>';
+      </div>`;
+    }).join('') + '</div>';
 }
 
 function openTransferDecision(kind, id, reqId, approve) {
+  const o = afFindOrder(kind, id);
+  const req = o && (o.transferRequests || []).find(r => r.id === reqId);
+  const re = !!(req && req.type === 'reassign');
+  const label = afTransferLabel(req && req.type);
+  const term = o && (AFG.normalizeStatus(kind, o.status) === '已终止' || /终止|取消|作废/.test(String(o.status || '')));
+  const effectText = re
+    ? '批准后新工程师接任主修，原主修转为协同继续共同完成，并收到钉钉提醒。'
+    : '批准后该工程师将作为协同工程师加入本单，两人共同完成，并收到钉钉提醒。';
   showModal(`
-    <div class="modal-header"><div class="modal-title">${approve ? '批准协同申请' : '驳回协同申请'} - ${afEsc(id)}</div><button class="modal-close" onclick="closeModal()">&times;</button></div>
+    <div class="modal-header"><div class="modal-title">${approve ? '批准' : '驳回'}${label}申请 - ${afEsc(id)}</div><button class="modal-close" onclick="closeModal()">&times;</button></div>
     <div class="modal-body">
-      <div class="qc-fact">${approve ? '批准后该工程师将作为协同工程师加入本单，两人共同完成，并收到钉钉提醒。' : '请写明驳回原因，便于申请人调整。'}</div>
+      ${term && approve ? '<div class="qc-fact" style="border-color:var(--status-warning);background:var(--status-warning-surface)">⚠ 该单已终止，批准后将被复活并回到可继续处理的状态。</div>' : ''}
+      <div class="qc-fact">${approve ? effectText : '请写明驳回原因，便于申请人调整。'}</div>
       <div class="form-group full" style="margin-top:10px">
         <label class="form-label">${approve ? '备注（可选）' : '驳回原因<span class="required">*</span>'}</label>
         <textarea class="form-textarea" id="tr_decision_note" rows="3"></textarea>
@@ -1704,6 +1738,9 @@ function openTransferDecision(kind, id, reqId, approve) {
     </div>`);
 }
 
+// 主修工程师字段名：保内=engineer，保外/待分类=repairEngineer。
+function afMainEngineerField(kind) { return kind === 'WN' ? 'engineer' : 'repairEngineer'; }
+
 function confirmTransferDecision(kind, id, reqId, approve) {
   const o = afFindOrder(kind, id);
   if (!o) return;
@@ -1711,24 +1748,56 @@ function confirmTransferDecision(kind, id, reqId, approve) {
   if (!req) return showUploadStatus('该申请已处理，请刷新后查看', 'error');
   const note = ((document.getElementById('tr_decision_note') || {}).value || '').trim();
   if (!approve && !note) { alert('请填写驳回原因'); return; }
+  const isRe = req.type === 'reassign';
+  const label = afTransferLabel(req.type);
   req.status = approve ? '已批准' : '已驳回';
   req.decidedBy = ME.name;
   req.decidedAt = new Date().toISOString();
   req.decisionNote = note;
   o.coEngineers = o.coEngineers || [];
-  if (approve && o.coEngineers.indexOf(req.to) < 0) o.coEngineers.push(req.to);
+
+  const beforeStatus = o.status;
+  let revivedFrom = '';
+  if (approve) {
+    if (isRe) {
+      // 改派：新人接任主修；原主修退出主修位、降为协同继续共同完成。
+      const mainField = afMainEngineerField(kind);
+      const oldMain = String(o[mainField] || '').trim();
+      if (oldMain && oldMain !== req.to && o.coEngineers.indexOf(oldMain) < 0) o.coEngineers.push(oldMain);
+      o[mainField] = req.to;
+      // 若接手人已在协同名单里，升为主修后从协同移除，避免同一人重复出现。
+      o.coEngineers = o.coEngineers.filter(e => e !== req.to);
+    } else {
+      // 协同：主修不变，新人加入协同。
+      if (o.coEngineers.indexOf(req.to) < 0) o.coEngineers.push(req.to);
+    }
+    // 终止单改派审批通过 → 复活到有工程师可继续的活跃态。
+    const terminated = AFG.normalizeStatus(kind, o.status) === '已终止' || /终止|取消|作废/.test(String(o.status || ''));
+    if (terminated) {
+      revivedFrom = String(o.status || '已终止');
+      o.status = kind === 'WN' ? '已接单' : '在修';
+      o.statusRaw = '';
+      if (kind === 'U') o.status = '待归类';
+    }
+  }
+
   AFG.appendAudit(o, {
-    action: approve ? 'transfer_approve' : 'transfer_reject',
-    from: o.status, to: o.status, actor: ME,
-    note: (approve ? '批准 ' : '驳回 ') + req.from + ' → ' + req.to + ' 协同申请' + (note ? '：' + note : '')
+    action: approve ? (isRe ? 'reassign_approve' : 'transfer_approve') : 'transfer_reject',
+    from: beforeStatus, to: o.status, actor: ME,
+    note: (approve ? '批准' : '驳回') + ' ' + req.from + ' → ' + req.to + ' ' + label + '申请'
+      + (isRe && approve ? '（原主修退出主修位，转为协同）' : '')
+      + (revivedFrom ? '（终止单复活：' + revivedFrom + ' → ' + o.status + '）' : '')
+      + (note ? '：' + note : '')
   });
   saveData(APP);
   closeModal();
   renderPage();
   if (approve) {
-    pushDispatchNotice(kind, o, req.to, '已批准 ' + req.from + ' → ' + req.to + ' 协同');
+    const extra = revivedFrom ? '（工单已复活）' : '';
+    pushDispatchNotice(kind, o, req.to, '已批准 ' + req.from + ' → ' + req.to + ' ' + label + extra);
+    showUploadStatus(label + '已批准' + extra, 'success');
   } else {
-    showUploadStatus('协同申请已驳回', 'success');
+    showUploadStatus(label + '申请已驳回', 'success');
   }
 }
 
@@ -1777,10 +1846,13 @@ function afActionButtons(kind, o) {
   const extra = [];
   const id = afEsc(o.id);
   const st = AFG.normalizeStatus(kind, o && o.status);
-  // 已终止工单没有流转动作，原来操作列整格空白、行高塌陷导致列不对齐。
-  // 补一个「查看终止原因」按钮占位：既能对齐，也能直接回放终止时的原因与操作人。
+  // 已终止工单没有流转动作：保留「查看终止原因」回放留痕；
+  // 另给管理员/调度补「申请改派」，审批通过后换工程师并复活工单继续处理。
   if (st === '已终止' || /终止|取消|作废/.test(String((o && o.status) || ''))) {
-    return `<button class="btn btn-sm btn-outline" onclick="viewTerminateReason('${kind}','${id}')" title="查看终止原因与操作留痕">查看终止原因</button>`;
+    const canApply = !AFG.isReadonly(ME.role) && ['DISPATCHER', 'ADMIN'].indexOf(ME.role) >= 0;
+    const btns = [`<button class="btn btn-sm btn-outline" onclick="viewTerminateReason('${kind}','${id}')" title="查看终止原因与操作留痕">查看终止原因</button>`];
+    if (canApply) btns.push(`<button class="btn btn-sm btn-outline-primary" onclick="openTransferRequest('${kind}','${id}','reassign')" title="申请改派并复活工单">申请改派</button>`);
+    return btns.join('');
   }
   // 辅助动作：工程师接单后即可记录待料/工序进度，不必等到开工；管理员同样可代填。
   if (['已接单', '在修'].indexOf(st) >= 0 && !AFG.isReadonly(ME.role) &&
@@ -1793,7 +1865,8 @@ function afActionButtons(kind, o) {
   }
   if (['已接单', '在修'].indexOf(st) >= 0 && !AFG.isReadonly(ME.role) &&
       ['TECHNICIAN', 'ADMIN'].indexOf(ME.role) >= 0 && afEngineerNames(kind, o).length) {
-    extra.push({ label: '申请协同', onclick: `openTransferRequest('${kind}','${id}')`, tone: '' });
+    extra.push({ label: '申请协同', onclick: `openTransferRequest('${kind}','${id}','collab')`, tone: '' });
+    extra.push({ label: '申请改派', onclick: `openTransferRequest('${kind}','${id}','reassign')`, tone: '' });
   }
   if (!acts.length && !extra.length) {
     return AFG.isReadonly(ME.role) ? '<span style="font-size:12px;color:var(--text-secondary)">只读岗位</span>' : '';
@@ -2316,8 +2389,8 @@ function renderAllOrders() {
     ${ME.role === 'ADMIN' ? `
     <div class="card" style="padding:14px 16px;margin-bottom:16px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-        <div style="font-weight:700">🤝 协同申请待审批 <span style="color:#b45309">${afPendingTransfers().length}</span></div>
-        <div style="font-size:12px;color:var(--text-secondary)">批准后原主修保留，新工程师作为协同加入同一工单</div>
+        <div style="font-weight:700">🤝 协同/改派申请待审批 <span style="color:#b45309">${afPendingTransfers().length}</span></div>
+        <div style="font-size:12px;color:var(--text-secondary)">协同：新工程师加入共同完成；改派：新人接任主修、原主修转协同</div>
       </div>
       ${afRenderTransferRequests(afPendingTransfers())}
     </div>` : ''}
@@ -2852,8 +2925,7 @@ const SITE_INFO_FIELDS = [
   { key: 'serviceAddress', label: '上门服务地址', type: 'text', ph: '详细上门地址（可不填）' },
   { key: 'plateNumber', label: '车牌号', type: 'text', ph: '车牌号（可不填）', full: true },
   { key: 'vehicleModel', label: '车辆型号', type: 'text', ph: '品牌 / 车型（可不填）', full: true },
-  { key: 'contactPerson', label: '客户联系人', type: 'text', ph: '联系人姓名（可不填）' },
-  { key: 'contactPhone', label: '联系电话', type: 'tel', ph: '手机号 / 座机（可不填）' },
+  // 客户联系人 / 联系电话统一在「基本信息」里录入，上门信息不再重复这两个字段。
   { key: 'repairSource', label: '报修来源', type: 'text', ph: '报修来源（可不填）' }
 ];
 
@@ -3050,10 +3122,6 @@ function openWarrantyForm(id, kind) {
             </select>
           </div>
           <div class="form-group">
-            <label class="form-label">责任外服</label>
-            <input class="form-input" id="f_wn_externalService" value="${o?.externalService||''}">
-          </div>
-          <div class="form-group">
             <label class="form-label">PM/PQM</label>
             <input class="form-input" id="f_wn_pm" value="${o?.pm||''}">
           </div>
@@ -3123,7 +3191,8 @@ function saveUnclassifiedFull(editId) {
     repairType: val('f_wn_repairType', '') || old.repairType || '乘用车',
     faultDesc: val('f_wn_faultDesc', old.faultDesc || ''),
     platformNote: val('f_wn_platformNote', old.platformNote || ''),
-    externalService: val('f_wn_externalService', old.externalService || ''),
+    // 责任外服字段已移除，保留老数据原值（不随表单编辑被清空）。
+    externalService: old.externalService || '',
     pm: val('f_wn_pm', old.pm || ''),
     // 详情编辑里的「工单类型」「责任工程师」必须落库，否则改了等于没改。
     engineer: val('f_wn_engineer', old.engineer || ''),
@@ -3197,7 +3266,7 @@ function saveWarranty(editId) {
     orderType: afReadFormOrderType('f_wn_orderType', 'f_wn_orderType_picked', old.orderType || 'EU5检测'),
     faultDesc: val('f_wn_faultDesc'),
     engineer: val('f_wn_engineer'),
-    externalService: val('f_wn_externalService'),
+    externalService: old.externalService || '',
     pm: val('f_wn_pm'),
     urgent: old.urgent || '0',
     needMaterial: old.needMaterial || '0',
@@ -4340,8 +4409,9 @@ const GSS_EXPORT_DEFAULT_COLUMNS = [
   { key:'plate', label:'车牌号码', header:'车牌号码', get:x => x.o.plateNumber || '' },
   { key:'vin', label:'VIN号', header:'VIN号', get:x => x.o.vin || '' },
   { key:'vehicleModel', label:'车型', header:'车型', get:x => x.o.vehicleModel || '' },
-  { key:'contact', label:'客户联系人', header:'客户联系人', get:x => x.o.contactPerson || x.o.contact || x.o.signedCustomer || '' },
-  { key:'phone', label:'联系电话', header:'联系电话', get:x => x.o.contactPhone || '' },
+  // 联系人/电话统一取「基本信息」的 contact（姓名/电话合填）；老数据里的 contactPerson/contactPhone 仍作兜底。
+  { key:'contact', label:'客户联系人', header:'客户联系人', get:x => x.o.contact || x.o.contactPerson || x.o.signedCustomer || '' },
+  { key:'phone', label:'联系电话', header:'联系电话', get:x => x.o.contactPhone || x.o.contact || '' },
   { key:'gssOrderNo', label:'已有GSS工单号', header:'GSS工单号(已有)', get:x => x.o.gssOrderNo || '' }
 ];
 // GSS 详情页带 * 的必填项：服务类型/服务方式/故障地点四级

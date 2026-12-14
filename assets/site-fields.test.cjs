@@ -40,17 +40,19 @@ ctx.URLSearchParams = URLSearchParams;
 ok('页面无运行错误且字段清单完整', () => {
   assert.ok(!runError, runError && runError.message);
   const keys = T.SITE_INFO_FIELDS.map(f => f.key);
-  ['planVisitTime', 'serviceAddress', 'plateNumber', 'vehicleModel', 'contactPerson', 'contactPhone', 'repairSource']
+  ['planVisitTime', 'serviceAddress', 'plateNumber', 'vehicleModel', 'repairSource']
     .forEach(k => assert.ok(keys.indexOf(k) >= 0, '字段清单缺 ' + k));
+  assert.ok(keys.indexOf('contactPerson') < 0 && keys.indexOf('contactPhone') < 0,
+    '客户联系人/联系电话已统一到基本信息，不应再出现在上门信息字段清单');
 });
 
 ok('保内表单渲染全部上门服务字段且标注选填', () => {
   T.openWarrantyForm('WN-000001');
   const html = els.get('modalContent').innerHTML || '';
-  ['上门服务信息', '计划上门时间', '上门服务地址', '车牌号', '车辆型号', '客户联系人', '联系电话', '报修来源']
+  ['上门服务信息', '计划上门时间', '上门服务地址', '车牌号', '车辆型号', '报修来源']
     .forEach(k => assert.ok(html.indexOf(k) >= 0, '保内表单缺 ' + k));
-  ['f_wn_planVisitTime', 'f_wn_serviceAddress', 'f_wn_plateNumber', 'f_wn_vehicleModel',
-    'f_wn_contactPerson', 'f_wn_contactPhone', 'f_wn_repairSource']
+  assert.ok(html.indexOf('客户联系人') < 0 && html.indexOf('联系电话') < 0, '上门信息不应重复联系人/电话');
+  ['f_wn_planVisitTime', 'f_wn_serviceAddress', 'f_wn_plateNumber', 'f_wn_vehicleModel', 'f_wn_repairSource']
     .forEach(id => assert.ok(html.indexOf('id="' + id + '"') >= 0, '保内表单缺 input ' + id));
   assert.ok(html.indexOf('选填') >= 0, '未标注选填');
   const srcInput = html.match(/<input[^>]*id="f_wn_repairSource"[^>]*>/);
@@ -75,8 +77,9 @@ ok('报修来源为文本输入且可填写枚举外内容', () => {
 ok('保外表单渲染字段（车牌号沿用原字段不重复）', () => {
   T.openNonWarrantyForm('NW-000001');
   const html = els.get('modalContent').innerHTML || '';
-  ['上门服务信息', '计划上门时间', '上门服务地址', '车辆型号', '客户联系人', '联系电话', '报修来源']
+  ['上门服务信息', '计划上门时间', '上门服务地址', '车辆型号', '报修来源']
     .forEach(k => assert.ok(html.indexOf(k) >= 0, '保外表单缺 ' + k));
+  assert.ok(html.indexOf('客户联系人') < 0 && html.indexOf('联系电话') < 0, '保外上门信息不应重复联系人/电话');
   const plateCount = (html.match(/id="f_nw_plateNumber"/g) || []).length;
   assert.strictEqual(plateCount, 1, '车牌号字段应只有一处，实际 ' + plateCount);
 });
@@ -98,8 +101,7 @@ ok('保内新建保存时写入全部选填字段', () => {
   set('f_wn_serviceAddress', '北京市朝阳区 XX 路 1 号');
   set('f_wn_plateNumber', '京D88888');
   set('f_wn_vehicleModel', '极氪 001');
-  set('f_wn_contactPerson', '王先生');
-  set('f_wn_contactPhone', '13800000000');
+  set('f_wn_contact', '王先生 13800000000');   // 联系人姓名/电话统一在基本信息一次录入
   set('f_wn_repairSource', '客户来电');
   T.saveWarranty('');
   const o = T.APP.warrantyOrders[T.APP.warrantyOrders.length - 1];
@@ -107,16 +109,17 @@ ok('保内新建保存时写入全部选填字段', () => {
   assert.strictEqual(o.serviceAddress, '北京市朝阳区 XX 路 1 号');
   assert.strictEqual(o.plateNumber, '京D88888');
   assert.strictEqual(o.vehicleModel, '极氪 001');
-  assert.strictEqual(o.contactPerson, '王先生');
-  assert.strictEqual(o.contactPhone, '13800000000');
+  assert.strictEqual(o.contact, '王先生 13800000000');
   assert.strictEqual(o.repairSource, '客户来电');
+  assert.strictEqual(o.contactPerson, undefined, '上门信息不应再写入 contactPerson');
+  assert.strictEqual(o.contactPhone, undefined, '上门信息不应再写入 contactPhone');
 });
 
 ok('编辑保内表单回填已保存的字段', () => {
   const o = T.APP.warrantyOrders[T.APP.warrantyOrders.length - 1];
   T.openWarrantyForm(o.id);
   assert.strictEqual(get('f_wn_plateNumber').value, '京D88888');
-  assert.strictEqual(get('f_wn_contactPerson').value, '王先生');
+  assert.strictEqual(get('f_wn_contact').value, '王先生 13800000000');
   assert.strictEqual(get('f_wn_repairSource').value, '客户来电');
 });
 
