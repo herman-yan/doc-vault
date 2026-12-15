@@ -15,6 +15,15 @@
   // 带 kind/id 参数，页面登录后自动定位到该工单。可在 opts.siteUrl 覆盖以便测试。
   var SITE_URL = 'https://herman-yan.github.io/ningservice-management-system/work-order/';
 
+  // 中文转 \uXXXX 后传输：转发服务逐网络块解码 UTF-8，直接发中文原字节时
+  // 块边界切在汉字中间会产生 U+FFFD 乱码。纯 ASCII 的 \uXXXX 不受分块影响，
+  // JSON.parse 会自动还原中文。
+  function asciiJson(obj) {
+    return JSON.stringify(obj).replace(/[\u007f-\uffff]/g, function (ch) {
+      return '\\u' + ('0000' + ch.charCodeAt(0).toString(16)).slice(-4);
+    });
+  }
+
   function orderUrl(kind, id, siteUrl) {
     var base = clean(siteUrl || SITE_URL);
     if (!base) return '';
@@ -87,7 +96,7 @@
       credentials: 'omit',
       cache: 'no-store'
     };
-    if (body !== undefined) init.body = JSON.stringify(body);
+    if (body !== undefined) init.body = asciiJson(body);
     if (typeof AbortController === 'function' && opts.timeout !== 0) {
       var ctrl = new AbortController();
       init.signal = ctrl.signal;

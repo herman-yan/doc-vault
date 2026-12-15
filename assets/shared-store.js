@@ -17,6 +17,16 @@
   var STATE_URL = 'https://nj-dispatch-relay.app.workbuddy.host/state?sharecode=6OF6AIIPFN';
   var RELAY_KEY = 'njRelay_2026_9d4f7a1c6b8e2d50';
 
+  // 把 JSON 序列化为纯 ASCII：中文转成 \uXXXX 转义。
+  // 转发服务按网络块逐段解码 UTF-8，若直接发中文原字节，块边界切在汉字中间
+  // 就会产生 U+FFFD 菱形乱码（人名/报修内容/车辆信息随机损坏的根源）。
+  // \uXXXX 全是 ASCII 单字节，任何分块都不会损坏；JSON.parse 会自动还原中文。
+  function asciiJson(obj) {
+    return JSON.stringify(obj).replace(/[\u007f-\uffff]/g, function (ch) {
+      return '\\u' + ('0000' + ch.charCodeAt(0).toString(16)).slice(-4);
+    });
+  }
+
   var STORAGE = {
     orders: 'station_mgmt_data',
     accounts: 'nj_accounts',
@@ -92,7 +102,7 @@
       credentials: 'omit',
       cache: 'no-store'
     };
-    if (body !== undefined) init.body = JSON.stringify(body);
+    if (body !== undefined) init.body = asciiJson(body);
     if (typeof AbortController === 'function' && opts.timeout !== 0) {
       var ctrl = new AbortController();
       init.signal = ctrl.signal;
