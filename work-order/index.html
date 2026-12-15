@@ -1071,7 +1071,7 @@ function afMergeInto(existing, incoming, keyFn) {
 }
 
 // 在修等待状态：由「等待」按钮选择，主状态仍保持「在修」不变，便于统计口径统一
-const REPAIR_SUBSTATES = ['等待再次上门', '等待配件到货', '等待客户反馈'];
+const REPAIR_SUBSTATES = ['等待再次上门', '等待配件到货', '等待客户反馈', '等待出具报价', '等待检测报告'];
 // 旧数据里这批值曾写作「等配件 / 等客户反馈 / 真的在修」，展示时归一到新口径
 const REPAIR_SUB_ALIAS = { '真的在修': '', '等配件': '等待配件到货', '等客户反馈': '等待客户反馈' };
 function afNormRepairSub(v) {
