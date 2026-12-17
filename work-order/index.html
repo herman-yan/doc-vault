@@ -647,6 +647,21 @@ const AF_LEDGER_ARRAY = { WN: 'warrantyOrders', NW: 'nonWarrantyOrders', U: 'unc
 const AF_LEDGER_LABEL = { WN: '保内', NW: '保外', U: '未分类' };
 function afLedgerOfType(type) { return AF_LEDGER_OF_TYPE[String(type || '').trim()] || 'WN'; }
 
+// 台账错位自愈：工单类型(orderType)已指向另一台账、却因跨账回灌仍躺在旧台账里时，
+// 按钮与流转一律按「真实类型」口径计算——否则状态在新口径合法、旧口径无前进动作，
+// 操作列就只剩「更多」（典型：保外「报价确认」在保内口径下没有「开始维修」）。
+// 只在状态于真实口径下「已知」时才切换，绝不误伤旧口径专属状态（保内「已竣工/已接单」等）。
+function afFlowKind(kind, o) {
+  if (!o || (kind !== 'WN' && kind !== 'NW')) return kind;
+  const type = String(o.orderType || o.projectType || '').trim();
+  const real = afLedgerOfType(type);
+  if (real !== 'WN' && real !== 'NW') return kind; // 待分类等维持原口径
+  if (real === kind) return kind;
+  const st = String(o.status || '').trim();
+  if (!AFG.isKnownStatus(real, st)) return kind;   // 真实口径不认识该状态 → 不切，防误伤
+  return real;
+}
+
 // 跨台账搬移后的目标状态：原状态在目标流转模板里合法且未终结就沿用，否则回退入口态。
 // 保外族有工程师但未开工落「报价确认」（界面显示未开工），与归类口径一致。
 function afRelocateStatus(toKind, o, hasEng) {
@@ -1022,7 +1037,13 @@ function afDenied() {
 }
 
 function afFindOrder(kind, id) {
-  return (kind === 'WN' ? APP.warrantyOrders : APP.nonWarrantyOrders).find(x => x.id === id);
+  const arr = kind === 'WN' ? APP.warrantyOrders : APP.nonWarrantyOrders;
+  const hit = (arr || []).find(x => x.id === id);
+  if (hit) return hit;
+  // 跨账错位兜底：工单字段已改为另一类型、却因旧设备回灌仍躺在原台账时，
+  // 按真实类型口径触发的流转在本台账找不到，改到全部台账按 id 找回，避免误报「工单不存在」。
+  const all = (APP.warrantyOrders || []).concat(APP.nonWarrantyOrders || [], APP.unclassifiedOrders || []);
+  return all.find(x => x.id === id) || null;
 }
 
 // 保外定位：优先按 id，回退按序号（seq），兼容未补全 id 的历史数据
@@ -1124,6 +1145,7 @@ function afStatusLegacyTag(kind, o) {
 // 状态徽标：展示台账里的原状态名，颜色按归一后的模板状态取，避免误读；
 // 不再追加「原「…」」或「状态待确认」后缀，状态值一律转义后入 DOM。
 function afStatusPill(kind, o) {
+  kind = afFlowKind(kind, o); // 台账错位自愈：状态文案与按钮同口径
   const norm = AFG.normalizeStatus(kind, o.status);
   const cls = AFG.isKnownStatus(kind, norm) ? ' status-' + afEsc(norm) : '';
   return `<span class="status-pill${cls}">${afEsc(afStatusText(kind, o))}</span>`;
@@ -1860,6 +1882,7 @@ function afActionButtonLabel(t) {
 }
 
 function afActionButtons(kind, o) {
+  kind = afFlowKind(kind, o); // 台账错位自愈：按真实类型算按钮，避免报价确认等状态无主按钮
   let acts = AFG.actionable(kind, o, ME);
   // 非售后单不走保外报价：隐藏「客户确认报价」，只留派工入口；按钮文案改为「派工」。
   if (kind === 'NW' && o && (o.orderType === '非售后' || o.projectType === '非售后')) {
