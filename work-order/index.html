@@ -2244,7 +2244,7 @@ function renderStatusChart(orders, kind) {
 }
 
 // ===== 统一工单总览：底层仍是保内/保外两套台账，界面合并并按标签区分 =====
-let allCatFilter = '', allStatusFilter = '', allSearchText = '';
+let allCatFilter = '', allStatusFilter = '', allSearchText = '', allEngineerFilter = '';
 
 // 未分类工单同样走可见范围过滤：技师只看自己参与的单，避免信息串岗
 function afUnclassified() { return afApplyScope(APP.unclassifiedOrders || []); }
@@ -2460,6 +2460,10 @@ function renderAllOrders() {
         <option value="">全部状态</option>
         ${statuses.map(s => `<option value="${afEsc(s)}">${afEsc(s)}</option>`).join('')}
       </select>
+      <select class="form-select" onchange="filterAllEngineer(this.value)" id="allEngineerFilter">
+        <option value="">全部工程师</option>
+        ${afEngineerPool().map(e => `<option value="${afEsc(e)}">${afEsc(e)}</option>`).join('')}
+      </select>
     </div>
     <div class="card" style="padding:0">
       <div class="table-wrap"><table>
@@ -2474,6 +2478,7 @@ function applyAllFilter() {
   let list = afAllOrders();
   if (allCatFilter && allCatFilter !== '全部') list = list.filter(x => x.cat === allCatFilter);
   if (allStatusFilter) list = list.filter(x => afDisplayStatus(x) === allStatusFilter);
+  if (allEngineerFilter) list = list.filter(x => (x.o.engineer || x.o.repairEngineer) === allEngineerFilter);
   if (allSearchText) {
     const t = allSearchText.toLowerCase();
     list = list.filter(x => ((x.o.id || '') + (x.o.customerName || '') + (x.o.signedCustomer || '') + (x.o.vehicleInfo || '') + (x.o.barcode || '') + (x.o.plateNumber || '') + (x.o.vin || '') + (x.o.faultDesc || '')).toLowerCase().includes(t));
@@ -2483,6 +2488,7 @@ function applyAllFilter() {
 }
 function filterAllCategory(cat) { allCatFilter = cat; applyAllFilter(); }
 function filterAllStatus(v) { allStatusFilter = v; applyAllFilter(); }
+function filterAllEngineer(v) { allEngineerFilter = v; applyAllFilter(); }
 function searchAllOrders(t) { allSearchText = t; applyAllFilter(); }
 
 // 所有新建/补号入口统一走同一个日序号生成器。
@@ -2870,7 +2876,7 @@ function searchWarranty(text) { wnSearchText = text; applyWarrantyFilter(); }
 function applyWarrantyFilter() {
   let filtered = afWarranty();
   if(wnFilterStatus) filtered = filtered.filter(o => AFG.normalizeStatus('WN', o.status) === wnFilterStatus);
-  if(wnFilterEngineer) filtered = filtered.filter(o => o.engineer === wnFilterEngineer);
+  if(wnFilterEngineer) filtered = filtered.filter(o => (o.engineer || o.repairEngineer) === wnFilterEngineer);
   if(wnFilterTime) filtered = filtered.filter(o => isInPeriod(o.registerDate, wnFilterTime));
   if(wnSearchText) {
     const t = wnSearchText.toLowerCase();
@@ -2943,7 +2949,7 @@ function renderNonWarrantyRows(orders) {
       <td><span class="badge ${o.productType==='乘用'?'badge-blue':'badge-green'}">${o.productType||'-'}</span></td>
       <td>${o.projectType||'-'}</td>
       <td>${afStatusCell('NW', o)}</td>
-      <td>${o.repairEngineer||'-'}</td>
+      <td>${o.engineer || o.repairEngineer || '-'}</td>
       <td>¥${parseFloat(o.quoteTotal||0).toLocaleString()}</td>
       <td>¥${parseFloat(o.receivedAmount||0).toLocaleString()}</td>
       <td>${o.paymentStatus||'-'}</td>
@@ -2964,7 +2970,7 @@ function searchNonWarranty(text) { nwSearchText = text; applyNonWarrantyFilter()
 function applyNonWarrantyFilter() {
   let filtered = afNonWarranty();
   if(nwFilterStatus) filtered = filtered.filter(o => AFG.normalizeStatus('NW', o.status) === nwFilterStatus);
-  if(nwFilterEngineer) filtered = filtered.filter(o => o.repairEngineer === nwFilterEngineer);
+  if(nwFilterEngineer) filtered = filtered.filter(o => (o.engineer || o.repairEngineer) === nwFilterEngineer);
   if(nwFilterProject) filtered = filtered.filter(o => o.projectType === nwFilterProject);
   if(nwFilterTime) filtered = filtered.filter(o => isInPeriod(o.requestDate, nwFilterTime));
   if(nwSearchText) {
@@ -3870,7 +3876,7 @@ function viewNonWarranty(id) {
       <div class="detail-section">
         <div class="detail-section-title">👷 维修信息</div>
         <div class="detail-grid">
-          <div class="detail-field"><div class="detail-field-label">维修工程师</div><div class="detail-field-value">${o.repairEngineer||'-'}</div></div>
+          <div class="detail-field"><div class="detail-field-label">维修工程师</div><div class="detail-field-value">${o.engineer || o.repairEngineer || '-'}</div></div>
           <div class="detail-field"><div class="detail-field-label">维修区域</div><div class="detail-field-value">${o.repairArea||'-'}</div></div>
           <div class="detail-field"><div class="detail-field-label">维修成交时间</div><div class="detail-field-value">${o.dealDate||'-'}</div></div>
           <div class="detail-field"><div class="detail-field-label">业务对接人</div><div class="detail-field-value">${o.bizContact||'-'}</div></div>
