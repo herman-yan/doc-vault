@@ -145,22 +145,83 @@
     return out;
   }
 
+  // force 整包覆盖前的保护：把「云端有、本机三账全都没有、且本机无墓碑」的工单补进本机。
+  // 场景：某设备本地快照落后（缺别人新建的单），此时归类/搬移/墓碑操作触发 force，
+  // 会把云端整包覆盖成落后快照，导致云端新单凭空消失（NJ-20261217-001/002/003 事故）。
+  // 判据用「本机三账并集」——若某单已在本机另一本账（搬移目标账）存在，则不补，保留搬移意图；
+  // 本机墓碑（已归类/已删）里的 id 也不补，避免复活。账号/名单不动，避免复活已合并账号、
+  // 已清墓碑工程师。返回补回的 id 列表，供日志/测试断言。
+  function mergeMissingOrders(storage, serverData) {
+    var d = serverData && serverData.data && typeof serverData.data === 'object'
+      ? serverData.data : serverData;
+    var sm = d && d.station_mgmt_data;
+    if (!sm || typeof sm !== 'object') return { added: [] };
+    var LISTS = ['warrantyOrders', 'nonWarrantyOrders', 'unclassifiedOrders'];
+    var local = readJson(storage, STORAGE.orders, {}) || {};
+    var known = Object.create(null);
+    LISTS.forEach(function (k) {
+      (Array.isArray(local[k]) ? local[k] : []).forEach(function (o) {
+        if (!o || !o.id) return;
+        known[String(o.id)] = true;
+        if (o.idCollisionFrom) known[String(o.idCollisionFrom)] = true; // 撞号改配前的旧 id 也算已知
+      });
+    });
+    var deleted = readDeleted(storage) || {};
+    var added = [];
+    LISTS.forEach(function (k) {
+      var src = Array.isArray(sm[k]) ? sm[k] : [];
+      var dst = Array.isArray(local[k]) ? local[k] : (local[k] = []);
+      src.forEach(function (o) {
+        if (!o || !o.id) return;
+        var id = String(o.id);
+        if (known[id]) return;                                             // 本机任一账已有（含搬移目标账）
+        if (Object.prototype.hasOwnProperty.call(deleted, id)) return;     // 本机墓碑：已归类/已删，不复活
+        dst.push(o);
+        known[id] = true;
+        added.push(id);
+      });
+    });
+    if (added.length) {
+      try { storage.setItem(STORAGE.orders, JSON.stringify(local)); } catch (e) {}
+    }
+    return { added: added };
+  }
+
   // 把本机数据推送到公共副本；返回服务端合并后的权威数据。
   // force=true 走服务端整包覆盖，用于「归类删除」这类必须传播删除的动作。
+  // 整包覆盖前先拉云端补回落后快照缺失的工单（forceMergeMissing!==false 时），
+  // 避免把别人新建的单冲掉；拉取失败则降级为原 force 推送，不阻断操作。
   function push(storage, opts) {
     opts = opts || {};
-    var packed = packLocal(storage, opts);
     var url = opts.url || STATE_URL;
-    if (opts.force) packed.force = true;
-    return parse(url, opts, 'POST', packed)
-      .then(function (j) {
-        if (!j || !j.ok) throw new Error((j && j.msg) || '推送失败');
-        return {
-          ok: true, rev: j.rev, updatedAt: j.updatedAt, persisted: !!j.persisted,
-          data: j.data || null, msg: j.msg || ''
-        };
-      })
-      .catch(function (e) { return { ok: false, msg: e.message || '推送失败' }; });
+    var restored = [];
+    function doPush() {
+      var packed = packLocal(storage, opts);
+      if (opts.force) packed.force = true;
+      return parse(url, opts, 'POST', packed)
+        .then(function (j) {
+          if (!j || !j.ok) throw new Error((j && j.msg) || '推送失败');
+          return {
+            ok: true, rev: j.rev, updatedAt: j.updatedAt, persisted: !!j.persisted,
+            data: j.data || null, msg: j.msg || '', restored: restored
+          };
+        })
+        .catch(function (e) { return { ok: false, msg: e.message || '推送失败' }; });
+    }
+    if (!opts.force || opts.forceMergeMissing === false) return doPush();
+    var popts = {};
+    Object.keys(opts).forEach(function (k) { popts[k] = opts[k]; });
+    popts.autoApply = false;
+    return pull(storage, popts).then(function (r) {
+      if (r && r.ok && r.hasData && r.data) {
+        var m = mergeMissingOrders(storage, r.data);
+        restored = m.added;
+        if (m.added.length) {
+          try { console.log('[sync] force 前补回云端缺失工单 ' + m.added.length + ' 条: ' + m.added.join(', ')); } catch (e) {}
+        }
+      }
+      return doPush();
+    }).catch(function () { return doPush(); });
   }
 
   // 把服务端数据写回本机。只覆盖共享的三类键；会话 identity 保持不动。
@@ -231,6 +292,7 @@
     applyToLocal: applyToLocal,
     readDeleted: readDeleted,
     stripDeleted: stripDeleted,
+    mergeMissingOrders: mergeMissingOrders,
     push: push,
     pull: pull,
     pullAccounts: pullAccounts
