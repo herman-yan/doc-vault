@@ -690,15 +690,14 @@ function afRelocateOrder(fromKind, id, o, type) {
   if ((fromKind === 'WN' && toKind === 'NW') || (fromKind === 'U' && toKind === 'NW')) {
     next.signedCustomer = next.signedCustomer || next.customerName || '';
     next.plateNumber = next.plateNumber || next.barcode || next.vehicleInfo || '';
-    next.repairEngineer = next.repairEngineer || next.engineer || '';
-    next.engineer = next.engineer || next.repairEngineer || '';
   } else if ((fromKind === 'NW' && toKind === 'WN') || (fromKind === 'U' && toKind === 'WN')) {
     next.customerName = next.customerName || next.signedCustomer || '';
     next.vehicleInfo = next.vehicleInfo || next.barcode || next.plateNumber || '';
     next.barcode = next.barcode || next.vehicleInfo;
-    next.engineer = next.engineer || next.repairEngineer || '';
-    next.repairEngineer = next.repairEngineer || next.engineer || '';
   }
+  // 工程师统一双写：engineer 是列表责任工程师列的事实主字段，跨账搬移时以它为准补齐，
+  // 避免「|| 补空值」在两字段都有值但不同时固化不一致（列表显示 A、详情显示 B 的根源）。
+  afSetEngineer(next, next.engineer || next.repairEngineer || old.engineer || old.repairEngineer || '');
   const hasEng = !!(next.engineer || next.repairEngineer);
   next.status = afRelocateStatus(toKind, next, hasEng);
   // 未分类池没有独立流转模板：清掉旧台账的模板戳，避免详情显示与状态不符
@@ -1435,10 +1434,10 @@ function afCommit(kind, id, action, payload) {
   if (!res.ok) return showUploadStatus(res.error, 'error');
   const flow = kind === 'WN' ? AFG.WN_FLOW : AFG.NW_FLOW;
   if (!o.flowTemplateVersion) { o.flowTemplateVersion = flow.version; o.flowTemplateEffectiveAt = flow.effectiveAt; }
-  if (action === 'dispatch') o.engineer = payload.engineer;
+  if (action === 'dispatch') afSetEngineer(o, payload.engineer);
   if (action === 'skip_quote') {
     // 保外免报价派工：直接指定维修工程师并进入在修，报价字段保持空白但留痕说明跳过
-    o.repairEngineer = payload.engineer;
+    afSetEngineer(o, payload.engineer);
     o.startDate = todayStr();
     o.quoteSkipped = true;
     o.quoteSkippedAt = todayStr();
@@ -1786,6 +1785,16 @@ function openTransferDecision(kind, id, reqId, approve) {
 // 主修工程师字段名：保内=engineer，保外/待分类=repairEngineer。
 function afMainEngineerField(kind) { return kind === 'WN' ? 'engineer' : 'repairEngineer'; }
 
+// 主修工程师双字段同步：engineer（责任工程师/保内主修）与 repairEngineer（维修工程师/保外主修）
+// 本质是同一人。过去各入口只写其中一个，导致列表（读 engineer）与详情（读 repairEngineer）
+// 显示两个不同名字，技师可见性与钉钉@也按不同字段判断。所有改工程师的入口统一走这里双写。
+function afSetEngineer(o, name) {
+  if (!o) return;
+  const v = String(name == null ? '' : name).trim();
+  o.engineer = v;
+  o.repairEngineer = v;
+}
+
 function confirmTransferDecision(kind, id, reqId, approve) {
   const o = afFindOrder(kind, id);
   if (!o) return;
@@ -1806,10 +1815,12 @@ function confirmTransferDecision(kind, id, reqId, approve) {
   if (approve) {
     if (isRe) {
       // 改派：新人接任主修；原主修退出主修位、降为协同继续共同完成。
-      const mainField = afMainEngineerField(kind);
-      const oldMain = String(o[mainField] || '').trim();
-      if (oldMain && oldMain !== req.to && o.coEngineers.indexOf(oldMain) < 0) o.coEngineers.push(oldMain);
-      o[mainField] = req.to;
+      // 两个工程师字段的旧值都收进协同（历史单可能只填了其中一个），再统一双写新主修。
+      [o.engineer, o.repairEngineer].forEach(function (v) {
+        const oldMain = String(v || '').trim();
+        if (oldMain && oldMain !== req.to && o.coEngineers.indexOf(oldMain) < 0) o.coEngineers.push(oldMain);
+      });
+      afSetEngineer(o, req.to);
       // 若接手人已在协同名单里，升为主修后从协同移除，避免同一人重复出现。
       o.coEngineers = o.coEngineers.filter(e => e !== req.to);
     } else {
@@ -2522,7 +2533,7 @@ function confirmUnclassifiedDispatch(id) {
   const idx = arr.findIndex(x => x.id === id);
   if (idx < 0) return showUploadStatus('未找到该待分类工单', 'error');
   const old = arr[idx];
-  const next = Object.assign({}, old, { engineer: eng });
+  const next = Object.assign({}, old, { engineer: eng, repairEngineer: eng });
   if (note) next.platformNote = (old.platformNote ? old.platformNote + '；' : '') + note;
   AFG.appendAudit(next, {
     action: 'dispatch', from: next.status || '待归类', to: next.status || '待归类', actor: ME,
@@ -2649,8 +2660,7 @@ function classifyUnclassified(id, target, opts) {
     if (!/^(NW-|NJ-)/.test(o.id || '')) o.id = nextOrderId('nw', o.requestDate || o.registerDate);
     o.signedCustomer = o.signedCustomer || o.customerName || '';
     o.plateNumber = o.plateNumber || o.vehicleInfo || '';
-    o.repairEngineer = o.repairEngineer || o.engineer || '';
-    o.engineer = o.engineer || o.repairEngineer || '';
+    afSetEngineer(o, o.engineer || o.repairEngineer || '');
     // 保外/非售后已派工程师但尚未开工：落在「报价确认」，界面统一显示「未开工」。
     // 工程师随后点「开工」才进入在修，不再归类即自动开工。
     const skipQuote = (o.orderType === '非售后' || o.orderType === '保外' || o.projectType === '非售后');
@@ -2741,6 +2751,7 @@ function confirmClassifySkipQuote(id) {
     status: '待客户确认',
     statusRaw: '',
     repairEngineer: eng,
+    engineer: eng,
     flowTemplateVersion: flow.version,
     flowTemplateEffectiveAt: flow.effectiveAt,
     importDate: o.importDate || todayStr(),
@@ -3242,6 +3253,7 @@ function saveUnclassifiedFull(editId) {
     pm: val('f_wn_pm', old.pm || ''),
     // 详情编辑里的「工单类型」「责任工程师」必须落库，否则改了等于没改。
     engineer: val('f_wn_engineer', old.engineer || ''),
+    repairEngineer: val('f_wn_engineer', old.engineer || ''),
     ...readSiteFields('wn', old)
   };
   data.barcode = data.vehicleInfo;
@@ -3312,6 +3324,7 @@ function saveWarranty(editId) {
     orderType: afReadFormOrderType('f_wn_orderType', 'f_wn_orderType_picked', old.orderType || 'EU5检测'),
     faultDesc: val('f_wn_faultDesc'),
     engineer: val('f_wn_engineer'),
+    repairEngineer: val('f_wn_engineer'),
     externalService: old.externalService || '',
     pm: val('f_wn_pm'),
     urgent: old.urgent || '0',
@@ -3663,6 +3676,7 @@ function saveNonWarranty(editId) {
     customerPhone: document.getElementById('f_nw_customerPhone').value,
     faultDesc: document.getElementById('f_nw_faultDesc').value,
     repairEngineer: document.getElementById('f_nw_repairEngineer').value,
+    engineer: document.getElementById('f_nw_repairEngineer').value,
     repairArea: document.getElementById('f_nw_repairArea').value,
     dealDate: document.getElementById('f_nw_dealDate').value,
     quoteTotal: document.getElementById('f_nw_quoteTotal').value,
