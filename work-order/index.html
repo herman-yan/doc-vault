@@ -88,6 +88,9 @@ body.sidebar-collapsed .main { margin-left: var(--sidebar-collapsed-w); }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 thead th { background: #f8fafc; padding: 10px 12px; text-align: left; font-weight: 600; color: var(--text-secondary); border-bottom: 2px solid var(--border); white-space: nowrap; position: sticky; top: 0; }
+.th-filter { border: 1px solid transparent; background: transparent; color: var(--text-secondary); font-weight: 600; font-size: 13px; font-family: inherit; cursor: pointer; padding: 2px 4px; margin: -2px -4px; max-width: 130px; border-radius: 4px; }
+.th-filter:hover, .th-filter:focus { border-color: var(--primary); background: #fff; outline: none; }
+.th-filter.has-value { color: var(--primary); }
 tbody td { padding: 10px 12px; border-bottom: 1px solid var(--border); }
 tbody tr:hover { background: #f8fafc; }
 tbody tr { cursor: pointer; }
@@ -2467,7 +2470,7 @@ function renderAllOrders() {
     </div>
     <div class="card" style="padding:0">
       <div class="table-wrap"><table>
-        <thead><tr><th>编号</th><th>维修类型 / 工单类型</th><th>客户</th><th>车辆</th><th>状态</th><th>工程师</th><th>登记日期</th><th>操作</th></tr></thead>
+        <thead><tr><th>编号</th><th>维修类型 / 工单类型</th><th>客户</th><th>车辆</th><th><select class="th-filter ${allStatusFilter?'has-value':''}" id="thStatusFilter" title="按状态筛选" onchange="filterAllStatus(this.value)"><option value="">状态</option>${statuses.map(s => `<option value="${afEsc(s)}" ${allStatusFilter===s?'selected':''}>${afEsc(s)}</option>`).join('')}</select></th><th><select class="th-filter ${allEngineerFilter?'has-value':''}" id="thEngineerFilter" title="按工程师筛选" onchange="filterAllEngineer(this.value)"><option value="">工程师</option>${afEngineerPool().map(e => `<option value="${afEsc(e)}" ${allEngineerFilter===e?'selected':''}>${afEsc(e)}</option>`).join('')}</select></th><th>登记日期</th><th>操作</th></tr></thead>
         <tbody id="allTableBody">${renderAllRows(all)}</tbody>
       </table></div>
     </div>
@@ -2487,8 +2490,20 @@ function applyAllFilter() {
   if (body) body.innerHTML = renderAllRows(list);
 }
 function filterAllCategory(cat) { allCatFilter = cat; applyAllFilter(); }
-function filterAllStatus(v) { allStatusFilter = v; applyAllFilter(); }
-function filterAllEngineer(v) { allEngineerFilter = v; applyAllFilter(); }
+function filterAllStatus(v) {
+  allStatusFilter = v;
+  const top = document.getElementById('allStatusFilter'), th = document.getElementById('thStatusFilter');
+  if (top) top.value = v;
+  if (th) { th.value = v; th.classList.toggle('has-value', !!v); }
+  applyAllFilter();
+}
+function filterAllEngineer(v) {
+  allEngineerFilter = v;
+  const top = document.getElementById('allEngineerFilter'), th = document.getElementById('thEngineerFilter');
+  if (top) top.value = v;
+  if (th) { th.value = v; th.classList.toggle('has-value', !!v); }
+  applyAllFilter();
+}
 function searchAllOrders(t) { allSearchText = t; applyAllFilter(); }
 
 // 所有新建/补号入口统一走同一个日序号生成器。
