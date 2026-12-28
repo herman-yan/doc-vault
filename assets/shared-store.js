@@ -31,7 +31,8 @@
     orders: 'station_mgmt_data',
     accounts: 'nj_accounts',
     namebook: 'af_namebook',
-    deleted: 'af_deleted_ids'
+    deleted: 'af_deleted_ids',
+    cloudIds: 'af_cloud_order_ids'
   };
 
   function nowIso() {
@@ -145,21 +146,62 @@
     return out;
   }
 
-  // force 整包覆盖前的保护：把「云端有、本机三账全都没有、且本机无墓碑」的工单补进本机。
-  // 场景：某设备本地快照落后（缺别人新建的单），此时归类/搬移/墓碑操作触发 force，
-  // 会把云端整包覆盖成落后快照，导致云端新单凭空消失（NJ-20261217-001/002/003 事故）。
-  // 判据用「本机三账并集」——若某单已在本机另一本账（搬移目标账）存在，则不补，保留搬移意图；
-  // 本机墓碑（已归类/已删）里的 id 也不补，避免复活。账号/名单不动，避免复活已合并账号、
-  // 已清墓碑工程师。返回补回的 id 列表，供日志/测试断言。
+  var ORDER_LISTS = ['warrantyOrders', 'nonWarrantyOrders', 'unclassifiedOrders'];
+
+  // 记录最近一次成功同步的云端工单编号。用于 force 前做三向比对：
+  // 上次云端有、当前云端没有 = 已被其他设备删除；本机仍留着就必须清除，不能回灌。
+  function cloudOrderIds(data) {
+    var d = data && data.data && typeof data.data === 'object' ? data.data : data;
+    var sm = d && d.station_mgmt_data;
+    var ids = Object.create(null);
+    if (!sm || typeof sm !== 'object') return ids;
+    ORDER_LISTS.forEach(function (k) {
+      (Array.isArray(sm[k]) ? sm[k] : []).forEach(function (o) {
+        if (o && o.id) ids[String(o.id)] = true;
+      });
+    });
+    return ids;
+  }
+
+  function rememberCloudOrderIds(storage, data) {
+    var ids = cloudOrderIds(data);
+    try { storage.setItem(STORAGE.cloudIds, JSON.stringify({ at: nowIso(), ids: ids })); } catch (e) {}
+  }
+
+  function readCloudOrderIds(storage) {
+    var snap = readJson(storage, STORAGE.cloudIds, null);
+    return snap && snap.ids && typeof snap.ids === 'object' ? snap.ids : null;
+  }
+
+  // force 整包覆盖前的双向保护：
+  // 1) 云端有、本机没有且无墓碑 -> 补进本机，避免落后快照冲掉别人新单；
+  // 2) 上次云端有、当前云端没有 -> 已被其他设备删除，从本机三账清除，避免旧设备回灌复活。
+  // 本机真正新建、上次云端和当前云端都没有的单保留；账号/名单不动。
   function mergeMissingOrders(storage, serverData) {
     var d = serverData && serverData.data && typeof serverData.data === 'object'
       ? serverData.data : serverData;
     var sm = d && d.station_mgmt_data;
-    if (!sm || typeof sm !== 'object') return { added: [] };
-    var LISTS = ['warrantyOrders', 'nonWarrantyOrders', 'unclassifiedOrders'];
+    if (!sm || typeof sm !== 'object') return { added: [], removed: [] };
     var local = readJson(storage, STORAGE.orders, {}) || {};
+    var currentIds = cloudOrderIds(serverData);
+    var previousIds = readCloudOrderIds(storage);
+    var removed = [];
+    if (previousIds) {
+      ORDER_LISTS.forEach(function (k) {
+        if (!Array.isArray(local[k])) return;
+        local[k] = local[k].filter(function (o) {
+          if (!o || !o.id) return true;
+          var id = String(o.id);
+          if (previousIds[id] && !currentIds[id]) {
+            removed.push(id);
+            return false;
+          }
+          return true;
+        });
+      });
+    }
     var known = Object.create(null);
-    LISTS.forEach(function (k) {
+    ORDER_LISTS.forEach(function (k) {
       (Array.isArray(local[k]) ? local[k] : []).forEach(function (o) {
         if (!o || !o.id) return;
         known[String(o.id)] = true;
@@ -168,7 +210,7 @@
     });
     var deleted = readDeleted(storage) || {};
     var added = [];
-    LISTS.forEach(function (k) {
+    ORDER_LISTS.forEach(function (k) {
       var src = Array.isArray(sm[k]) ? sm[k] : [];
       var dst = Array.isArray(local[k]) ? local[k] : (local[k] = []);
       src.forEach(function (o) {
@@ -181,10 +223,10 @@
         added.push(id);
       });
     });
-    if (added.length) {
+    if (added.length || removed.length) {
       try { storage.setItem(STORAGE.orders, JSON.stringify(local)); } catch (e) {}
     }
-    return { added: added };
+    return { added: added, removed: removed };
   }
 
   // 把本机数据推送到公共副本；返回服务端合并后的权威数据。
@@ -201,6 +243,7 @@
       return parse(url, opts, 'POST', packed)
         .then(function (j) {
           if (!j || !j.ok) throw new Error((j && j.msg) || '推送失败');
+          if (j.data) rememberCloudOrderIds(storage, j.data);
           return {
             ok: true, rev: j.rev, updatedAt: j.updatedAt, persisted: !!j.persisted,
             data: j.data || null, msg: j.msg || '', restored: restored
@@ -218,6 +261,9 @@
         restored = m.added;
         if (m.added.length) {
           try { console.log('[sync] force 前补回云端缺失工单 ' + m.added.length + ' 条: ' + m.added.join(', ')); } catch (e) {}
+        }
+        if (m.removed.length) {
+          try { console.log('[sync] force 前清除云端已删除旧单 ' + m.removed.length + ' 条: ' + m.removed.join(', ')); } catch (e) {}
         }
       }
       return doPush();
@@ -237,6 +283,7 @@
     if (!opts.accountsOnly && d.station_mgmt_data && typeof d.station_mgmt_data === 'object') {
       // 拉取写回前按本机墓碑剔除已归类单，防止服务端残留的旧记录复活
       try { storage.setItem(STORAGE.orders, JSON.stringify(stripDeleted(d.station_mgmt_data, readDeleted(storage)))); out.orders = true; } catch (e) {}
+      rememberCloudOrderIds(storage, d);
     }
     var serverAccounts = accountsArray(d.nj_accounts);
     var rawAccounts = readJson(storage, STORAGE.accounts, null);

@@ -5104,10 +5104,10 @@ function downloadTemplate() {
 
 // ===== INIT =====
 async function initApp() {
-  // 先用当前本机数据同步渲染一次，保证首屏立即可见（也兼容无 fetch 的轻量环境）
-  renderIdentityBar();
-  afApplyNavPermission();
-  renderPage();
+  // 首屏先等云端确认：本机缓存可能包含已被其他设备删除的旧单，
+  // 若先渲染再拉取，会出现「已删除数据短暂复活」的假象。
+  const mainContent = document.getElementById('mainContent');
+  if (mainContent) mainContent.innerHTML = '<div style="padding:48px;text-align:center;color:var(--text-secondary);font-size:14px">正在加载云端最新工单…</div>';
   syncAtDirectoryOnBoot();
 
   // 是否需要从站点拉取（首次 / 版本过期 / 用户手动清空）
@@ -5131,6 +5131,15 @@ async function initApp() {
     sharedReachable = !!(sr && sr.ok);
     sharedApplied = !!(sr && sr.ok && sr.hasData && sr.applied && sr.applied.orders);
   } catch (e) { /* 公共副本不可用则退回本机数据 */ }
+
+  // 云端拉取尝试结束后再渲染；不可达时保留本机缓存作为离线兜底，但必须明确提示，
+  // 避免把旧缓存误认为云端最新数据。
+  renderIdentityBar();
+  afApplyNavPermission();
+  renderPage();
+  if (!sharedReachable && typeof showUploadStatus === 'function') {
+    showUploadStatus('☁ 暂时无法连接云端，当前显示本机缓存，可能不是最新数据', 'error');
+  }
 
   // 公共副本可达时它就是权威源：即使返回空账，也不能从站点种子 JSON 灌回历史工单，
   // 否则「清空台账后重新导入」会被旧种子数据复活。
