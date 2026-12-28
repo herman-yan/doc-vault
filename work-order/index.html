@@ -861,7 +861,7 @@ async function afSyncNow() {
 // 启动时拉取公共副本；本机为空则以公共数据为准，避免两台设备各存各的。
 async function afPullSharedOnBoot() {
   if (typeof SHARED_STORE === 'undefined') return null;
-  const r = await SHARED_STORE.pull(localStorage);
+  const r = await SHARED_STORE.pull(localStorage, { timeout: 8000 });
   if (!r.ok || !r.hasData || !r.applied) return r;
   APP = loadData();
   DATA_STALE = false;
@@ -5106,8 +5106,8 @@ function downloadTemplate() {
 async function initApp() {
   // 首屏先等云端确认：本机缓存可能包含已被其他设备删除的旧单，
   // 若先渲染再拉取，会出现「已删除数据短暂复活」的假象。
-  const mainContent = document.getElementById('mainContent');
-  if (mainContent) mainContent.innerHTML = '<div style="padding:48px;text-align:center;color:var(--text-secondary);font-size:14px">正在加载云端最新工单…</div>';
+  const pageContent = document.getElementById('pageContent');
+  if (pageContent) pageContent.innerHTML = '<div style="padding:48px;text-align:center;color:var(--text-secondary);font-size:14px">正在加载云端最新工单…</div>';
   syncAtDirectoryOnBoot();
 
   // 是否需要从站点拉取（首次 / 版本过期 / 用户手动清空）
