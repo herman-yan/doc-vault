@@ -281,6 +281,10 @@ function money(n) {
   var v = RPT.num(n);
   return '¥' + v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
+function signedMoney(n) {
+  var v = RPT.num(n);
+  return (v < 0 ? '-¥' : '¥') + Math.abs(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
 function moneyShort(n) {
   var v = RPT.num(n);
   if (Math.abs(v) >= 10000) return '¥' + (v / 10000).toFixed(2) + ' 万';
@@ -420,6 +424,25 @@ function renderReport() {
     '「当前在修单」为台账快照，不随周期变化。</div>' +
     '</div>';
 
+  // 产值三口径（预估 / 报单 / 实收），独立于 15 项模板指标
+  html += '<div class="card"><div class="card-title">💰 产值三口径（预估 / 报单 / 实收）' +
+    '<span class="hint">本期竣工工单 · 对比 ' + esc(prev.label) + '</span></div>' +
+    '<div class="table-wrap"><table><thead><tr>' +
+    '<th>口径</th><th class="num">本期</th><th class="num">上期</th><th class="num">环比</th><th>说明</th>' +
+    '</tr></thead><tbody>' +
+    RPT.OUTPUT_FIELDS.map(function (f) {
+      return '<tr><td><b>' + esc(f.label) + '</b></td>' +
+        '<td class="num"><b>' + money(cur[f.key]) + '</b></td>' +
+        '<td class="num">' + money(pre[f.key]) + '</td>' +
+        '<td class="num">' + delta(RPT.pct(cur[f.key], pre[f.key])) + '</td>' +
+        '<td style="color:var(--text-secondary);font-size:12px">' + esc(f.note) + '</td></tr>';
+    }).join('') +
+    '</tbody></table></div>' +
+    '<div class="note" style="margin-top:14px">口径说明：三项产值与「竣工已结算产值」同批工单（本期达成竣工状态，按完工/成交日归属），' +
+    '偏差体现「预估 → 报单 → 实收」差额：报单－预估 ' + signedMoney(cur.reportedOutput - cur.estimatedOutput) +
+    '，实收－报单 ' + signedMoney(cur.receivedOutput - cur.reportedOutput) + '。上期为 0 或缺失时环比显示「—」。</div>' +
+    '</div>';
+
   // 趋势 + 结构
   var trend = RPT.trend(RECORDS, p.kind, p.kind === 'day' ? 14 : (p.kind === 'week' ? 8 : 6), p.end, cfg);
   html += '<div class="grid-2">';
@@ -440,6 +463,19 @@ function renderReport() {
     barBlock('项目类型', cur.byProject, '#7c3aed', 6) +
     '</div>';
   html += '</div>';
+
+  // 产值三口径趋势
+  html += '<div class="card"><div class="card-title">📈 产值三口径趋势' +
+    '<span class="hint">近 ' + trend.length + ' 个' + stepName + ' · 本期竣工工单归属</span></div>' +
+    '<div class="table-wrap"><table><thead><tr><th>周期</th>' +
+    RPT.OUTPUT_FIELDS.map(function (f) { return '<th class="num">' + esc(f.label) + '</th>'; }).join('') +
+    '</tr></thead><tbody>' +
+    trend.map(function (t) {
+      var isCur = t.key === p.key;
+      return '<tr' + (isCur ? ' style="background:#eff6ff"' : '') + '><td>' + esc(t.label) + (isCur ? ' <span class="badge badge-blue">本期</span>' : '') + '</td>' +
+        RPT.OUTPUT_FIELDS.map(function (f) { return '<td class="num">' + money(t[f.key]) + '</td>'; }).join('') +
+        '</tr>';
+    }).join('') + '</tbody></table></div></div>';
 
   // 数据完备度提示
   var comp = RPT.completeness(RECORDS);
@@ -534,10 +570,11 @@ function renderPeople() {
     '</div>';
 
   html += '<div class="card"><div class="card-title">🏆 工程师排行' +
-    '<span class="hint">产值 / 完成数 / 完成率 / 平均维修时长</span></div>' +
+    '<span class="hint">产值 / 预估·报单·实收 / 完成数 / 完成率 / 平均维修时长</span></div>' +
     '<div class="table-wrap"><table><thead><tr><th style="width:56px">排名</th><th>工程师</th>' +
     '<th class="num">接单</th><th class="num">完成</th><th class="num">完成率</th>' +
-    '<th class="num">产值</th><th class="num">平均维修</th></tr></thead><tbody>' +
+    '<th class="num">产值</th><th class="num">预估产值</th><th class="num">报单产值</th><th class="num">实收产值</th>' +
+    '<th class="num">平均维修</th></tr></thead><tbody>' +
     list.map(function (e, i) {
       var medal = i === 0 ? '<span class="badge badge-yellow">1</span>' :
         i === 1 ? '<span class="badge badge-gray">2</span>' :
@@ -547,6 +584,9 @@ function renderPeople() {
         '<td class="num">' + e.orders + '</td><td class="num">' + e.completed + '</td>' +
         '<td class="num"><span class="badge ' + rateCls + '">' + ratio(e.completionRate) + '</span></td>' +
         '<td class="num">' + money(e.revenue) + '</td>' +
+        '<td class="num">' + money(e.estimatedOutput) + '</td>' +
+        '<td class="num">' + money(e.reportedOutput) + '</td>' +
+        '<td class="num">' + money(e.receivedOutput) + '</td>' +
         '<td class="num">' + e.avgRepair.toFixed(1) + ' 天</td></tr>';
     }).join('') + '</tbody></table></div></div>';
 
@@ -574,6 +614,7 @@ var WN_COLUMN_MAP = {
   '工程师产值分解': 'engineerOutputDetail', '报单员': 'reporter', '报单绩效': 'reporterBonus',
   '建单日期': 'submitDate', '工单提交时间': 'orderSubmitDate', 'GSS总费用': 'gssFee',
   '保外成交金额': 'outWarrantyAmount', '总费用': 'totalFee', '订货日期': 'orderDate',
+  '预估产值': 'estimatedOutput', '报单产值': 'reportedOutput', '实收产值': 'receivedOutput',
   '订货成本': 'orderCost', '齐套日期': 'readyDate', '工程师领料时间': 'engineerPickDate',
   '旧件接收日期': 'oldPartReceiveDate', '旧件返厂日期': 'oldPartReturnDate',
   '旧件备注': 'oldPartNote', '库房备注': 'warehouseNote'
@@ -801,6 +842,11 @@ function exportWeekly() {
     pre.revenueWn ? Number(((cur.revenueWn - pre.revenueWn) / pre.revenueWn * 100).toFixed(2)) / 100 : '', '营收=工时+里程+外出作业补贴']);
   aoa.push(['', '其中：保外营收', '元', cur.revenueNw, pre.revenueNw,
     pre.revenueNw ? Number(((cur.revenueNw - pre.revenueNw) / pre.revenueNw * 100).toFixed(2)) / 100 : '', '营收=工时+配件']);
+  // 产值三口径明细（本期竣工工单归属，与竣工产值同批）
+  RPT.OUTPUT_FIELDS.forEach(function (f) {
+    aoa.push(['', '其中：' + f.label, '元', cur[f.key], pre[f.key],
+      pre[f.key] ? Number(((cur[f.key] - pre[f.key]) / pre[f.key] * 100).toFixed(2)) / 100 : '', f.note]);
+  });
   aoa.push([]);
   aoa.push(['三、本周工作遇到的问题及改进建议']);
   aoa.push(['']);
@@ -825,7 +871,7 @@ function exportWeekly() {
   var ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = [{ wch: 6 }, { wch: 30 }, { wch: 8 }, { wch: 15 }, { wch: 15 }, { wch: 12 }, { wch: 40 }];
   // 百分比列格式
-  ['F7:F' + (6 + rows.length)].forEach(function (ref) {
+  ['F7:F' + (6 + rows.length + 5)].forEach(function (ref) {
     var rng = XLSX.utils.decode_range(ref.replace(/([A-Z]+)/, '$1'));
     for (var R = rng.s.r; R <= rng.e.r; R++) {
       var addr = XLSX.utils.encode_cell({ r: R, c: 5 });

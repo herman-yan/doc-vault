@@ -232,6 +232,10 @@
       statusRaw: repairStatusText(type, String(order[f.status] === undefined || order[f.status] === null ? '' : order[f.status]).trim()),
       revenue: f.revenue(order),
       received: f.received(order),
+      // 产值三口径（预估 / 报单 / 实收），与竣工产值同批工单归属，便于对比偏差
+      estimatedOutput: num(order.estimatedOutput),
+      reportedOutput: num(order.reportedOutput),
+      receivedOutput: num(order.receivedOutput),
       raw: order
     };
     // 产值归属日：优先竣工/成交，缺则退回建单日（保外成交时间普遍缺失）
@@ -256,6 +260,7 @@
 
     var opened = [], completed = [], settled = [], terminated = [];
     var revenue = 0, revenueWn = 0, revenueNw = 0, received = 0, valueAdded = 0;
+    var estimatedOutput = 0, reportedOutput = 0, receivedOutput = 0;
     var wnPendingSettle = 0;
     var engSet = {}, repSet = {};
 
@@ -270,6 +275,9 @@
         completed.push(r);
         revenue += r.revenue;
         if (r._type === 'WN') revenueWn += r.revenue; else revenueNw += r.revenue;
+        estimatedOutput += r.estimatedOutput;
+        reportedOutput += r.reportedOutput;
+        receivedOutput += r.receivedOutput;
       }
       if (inBucket(r._type, r.status, 'settled') && inP(r.completeDate || r.attrDate)) settled.push(r);
       if (inBucket(r._type, r.status, 'terminated') && inP(r.inDate)) terminated.push(r);
@@ -323,6 +331,10 @@
       revenue: revenue,
       revenueWn: revenueWn,
       revenueNw: revenueNw,
+      // 产值三口径（本期竣工工单：预估 / 报单 / 实收）
+      estimatedOutput: estimatedOutput,
+      reportedOutput: reportedOutput,
+      receivedOutput: receivedOutput,
       settledCount: settled.length,
       doneUnsettled: doneUnsettled.length,
       valueAdded: valueAdded,
@@ -376,6 +388,13 @@
     { key: 'complaints', label: '投诉数量', unit: '起', note: '本周是否有投诉' },
     { key: 'activeNow', label: '当前在修单', unit: '单', note: '台账当前处于维修中的工单' },
     { key: 'gssScore', label: '当前 GSS 绩效评分', unit: '分', note: '由 GSS 系统人工填报' }
+  ];
+
+  // 产值三口径：独立于 15 项核心指标（对齐 0706 周报模板），用于展示预估 → 报单 → 实收
+  var OUTPUT_FIELDS = [
+    { key: 'estimatedOutput', label: '预估产值', note: '本期竣工工单的预估产值合计' },
+    { key: 'reportedOutput', label: '报单产值', note: '本期竣工工单的报单产值合计' },
+    { key: 'receivedOutput', label: '实收产值', note: '本期竣工工单的实收产值合计' }
   ];
 
   function kpiTable(cur, prev) {
@@ -439,6 +458,7 @@
       out.push({
         key: pp.key, label: pp.label, short: shortLabel(pp),
         orders: a.orders, completed: a.completed, revenue: a.revenue,
+        estimatedOutput: a.estimatedOutput, reportedOutput: a.reportedOutput, receivedOutput: a.receivedOutput,
         completionRate: a.completionRate, perCapitaOutput: a.perCapitaOutput
       });
     }
@@ -456,12 +476,15 @@
     var m = {};
     records.forEach(function (r) {
       var name = r.engineer || '未指派';
-      if (!m[name]) m[name] = { name: name, orders: 0, completed: 0, revenue: 0, spans: [], complaints: 0 };
+      if (!m[name]) m[name] = { name: name, orders: 0, completed: 0, revenue: 0, estimatedOutput: 0, reportedOutput: 0, receivedOutput: 0, spans: [], complaints: 0 };
       var e = m[name];
       if (inP(r.inDate)) e.orders++;
       if (inBucket(r._type, r.status, 'done') && inP(r.completeDate || r.attrDate)) {
         e.completed++;
         e.revenue += r.revenue;
+        e.estimatedOutput += r.estimatedOutput;
+        e.reportedOutput += r.reportedOutput;
+        e.receivedOutput += r.receivedOutput;
       }
       if (r.startDate && r.completeDate) {
         var d = dayDiff(r.startDate, r.completeDate);
@@ -485,7 +508,10 @@
       { key: 'startDate', label: '开工日期' },
       { key: 'completeDate', label: '完工/成交日期' },
       { key: 'engineer', label: '责任工程师' },
-      { key: 'revenue', label: '产值金额', numeric: true }
+      { key: 'revenue', label: '产值金额', numeric: true },
+      { key: 'estimatedOutput', label: '预估产值', numeric: true, optional: true },
+      { key: 'reportedOutput', label: '报单产值', numeric: true, optional: true },
+      { key: 'receivedOutput', label: '实收产值', numeric: true, optional: true }
     ];
     var n = records.length || 1;
     return defs.map(function (d) {
@@ -495,8 +521,10 @@
         if (v instanceof Date) return true;
         return !!v;
       }).length;
+      // 可选字段全空时不刷屏（存量台账尚未补录三产值）
+      if (d.optional && c === 0) return null;
       return { key: d.key, label: d.label, filled: c, total: records.length, rate: c / n };
-    });
+    }).filter(Boolean);
   }
 
   var RPT = {
@@ -506,6 +534,7 @@
     STATUS_BUCKET: STATUS_BUCKET,
     NODE_DEFS: NODE_DEFS,
     KPI_ROWS: KPI_ROWS,
+    OUTPUT_FIELDS: OUTPUT_FIELDS,
     isBlank: isBlank, num: num, parseDate: parseDate, ymd: ymd, addDays: addDays, dayDiff: dayDiff,
     periodOf: periodOf, prevPeriod: prevPeriod, nextPeriod: nextPeriod, inPeriod: inPeriod,
     pct: pct, canonStatus: canonStatus, repairStatusText: repairStatusText, inBucket: inBucket,
