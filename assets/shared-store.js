@@ -65,8 +65,12 @@
 
     function stampList(list) {
       if (!Array.isArray(list)) return [];
-      if (!stampTouched) return list.slice();
-      return list.map(function (o) {
+      // 永久删除的历史工单不允许随任何快照重新推上云端
+      var filtered = list.filter(function (o) {
+        return !(o && o.id && HARD_DELETED_ORDER_IDS[String(o.id)]);
+      });
+      if (!stampTouched) return filtered.slice();
+      return filtered.map(function (o) {
         if (!o || typeof o !== 'object') return o;
         var shouldStamp = !touched || (touched.ids && touched.ids.indexOf(String(o.id)) >= 0);
         if (!shouldStamp) return o;
@@ -122,15 +126,30 @@
     });
   }
 
+  // 已确认从云端永久删除的历史工单（跨设备硬性墓碑）。
+  // 与本机 af_deleted_ids 不同，它随代码下发，任何旧设备的旧缓存都无法把这 4 条带回云端。
+  var HARD_DELETED_ORDER_IDS = {
+    'E20260921-051': true,
+    'E20260921-045': true,
+    'E20260921-044': true,
+    'E20260921-043': true
+  };
+
   // 已归类/删除的工单墓碑。服务端按 id 合并只认「新增/更新」，不认删除，
   // 若不处理，被删掉的待分类单会被下一次拉取从旧公共副本复活。
+  // 返回值始终合并了硬性墓碑。
   function readDeleted(storage) {
+    var out = Object.create(null);
+    Object.keys(HARD_DELETED_ORDER_IDS).forEach(function (id) { out[id] = true; });
     try {
       var raw = storage.getItem(STORAGE.deleted);
-      if (!raw) return null;
+      if (!raw) return out;
       var m = JSON.parse(raw);
-      return (m && typeof m === 'object' && !Array.isArray(m)) ? m : null;
-    } catch (e) { return null; }
+      if (m && typeof m === 'object' && !Array.isArray(m)) {
+        Object.keys(m).forEach(function (k) { out[k] = m[k]; });
+      }
+    } catch (e) {}
+    return out;
   }
 
   function stripDeleted(orders, deleted) {
@@ -186,20 +205,16 @@
     var currentIds = cloudOrderIds(serverData);
     var previousIds = readCloudOrderIds(storage);
     var removed = [];
-    if (previousIds) {
-      ORDER_LISTS.forEach(function (k) {
-        if (!Array.isArray(local[k])) return;
-        local[k] = local[k].filter(function (o) {
-          if (!o || !o.id) return true;
-          var id = String(o.id);
-          if (previousIds[id] && !currentIds[id]) {
-            removed.push(id);
-            return false;
-          }
-          return true;
-        });
+    ORDER_LISTS.forEach(function (k) {
+      if (!Array.isArray(local[k])) return;
+      local[k] = local[k].filter(function (o) {
+        if (!o || !o.id) return true;
+        var id = String(o.id);
+        if (HARD_DELETED_ORDER_IDS[id]) { removed.push(id); return false; }
+        if (previousIds && previousIds[id] && !currentIds[id]) { removed.push(id); return false; }
+        return true;
       });
-    }
+    });
     var known = Object.create(null);
     ORDER_LISTS.forEach(function (k) {
       (Array.isArray(local[k]) ? local[k] : []).forEach(function (o) {
