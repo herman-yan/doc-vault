@@ -3206,6 +3206,14 @@ function openWarrantyForm(id, kind) {
         </div>
       </div>
       <div class="detail-section">
+        <div class="detail-section-title">💰 产值信息</div>
+        <div class="form-grid">
+          <div class="form-group"><label class="form-label">预估产值(元)</label><input class="form-input" type="number" step="0.01" id="f_wn_estimatedOutput" value="${afEsc(o?.estimatedOutput || '')}"></div>
+          <div class="form-group"><label class="form-label">报单产值(元)</label><input class="form-input" type="number" step="0.01" id="f_wn_reportedOutput" value="${afEsc(o?.reportedOutput || '')}"></div>
+          <div class="form-group"><label class="form-label">实收产值(元)</label><input class="form-input" type="number" step="0.01" id="f_wn_receivedOutput" value="${afEsc(o?.receivedOutput || '')}"></div>
+        </div>
+      </div>
+      <div class="detail-section">
         <div style="font-size:12px;color:var(--text-secondary);line-height:1.8">
           物料、报单费用与分工备注不在建单时填写：物料在「仓库登记」记录，GSS工单号与报单信息在「报单」步骤填写，中台备注可在建单或「派单」时填写，库房/旧件备注在「仓库登记」时填写。
         </div>
@@ -3275,6 +3283,9 @@ function saveUnclassifiedFull(editId) {
     // 详情编辑里的「工单类型」「责任工程师」必须落库，否则改了等于没改。
     engineer: val('f_wn_engineer', old.engineer || ''),
     repairEngineer: val('f_wn_engineer', old.engineer || ''),
+    estimatedOutput: val('f_wn_estimatedOutput', old.estimatedOutput || ''),
+    reportedOutput: val('f_wn_reportedOutput', old.reportedOutput || ''),
+    receivedOutput: val('f_wn_receivedOutput', old.receivedOutput || ''),
     ...readSiteFields('wn', old)
   };
   data.barcode = data.vehicleInfo;
@@ -3355,6 +3366,9 @@ function saveWarranty(editId) {
     gssOrderNo: old.gssOrderNo || '',
     reporter: old.reporter || '',
     gssFee: old.gssFee || '',
+    estimatedOutput: val('f_wn_estimatedOutput', old.estimatedOutput || ''),
+    reportedOutput: val('f_wn_reportedOutput', old.reportedOutput || ''),
+    receivedOutput: val('f_wn_receivedOutput', old.receivedOutput || ''),
     outWarrantyAmount: old.outWarrantyAmount || '',
     totalFee: old.totalFee || '',
     orderDate: old.orderDate || '',
@@ -3829,6 +3843,9 @@ function viewWarranty(id) {
           <div class="detail-field"><div class="detail-field-label">保外成交金额</div><div class="detail-field-value">${o.outWarrantyAmount?'¥'+o.outWarrantyAmount:'-'}</div></div>
           <div class="detail-field"><div class="detail-field-label">总费用</div><div class="detail-field-value">${o.totalFee?'¥'+o.totalFee:'-'}</div></div>
           <div class="detail-field"><div class="detail-field-label">报单绩效</div><div class="detail-field-value">${o.reporterBonus||'-'}</div></div>
+          <div class="detail-field"><div class="detail-field-label">预估产值</div><div class="detail-field-value">${o.estimatedOutput?'¥'+o.estimatedOutput:'-'}</div></div>
+          <div class="detail-field"><div class="detail-field-label">报单产值</div><div class="detail-field-value">${o.reportedOutput?'¥'+o.reportedOutput:'-'}</div></div>
+          <div class="detail-field"><div class="detail-field-label">实收产值</div><div class="detail-field-value">${o.receivedOutput?'¥'+o.receivedOutput:'-'}</div></div>
         </div>
       </div>
       ${(Array.isArray(o.settleWorkers) && o.settleWorkers.length) ? `
@@ -4127,6 +4144,9 @@ function renderSettleModal(id) {
         </div>
         <div class="form-group"><label class="form-label">GSS工单号</label><input class="form-input" id="settle_gssOrderNo" value="${afEsc(d.gssOrderNo || '')}"></div>
         <div class="form-group"><label class="form-label">GSS总费用(元)</label><input class="form-input" type="number" id="settle_gssFee" value="${afEsc(d.gssFee || '')}"></div>
+        <div class="form-group"><label class="form-label">预估产值(元)</label><input class="form-input" type="number" step="0.01" id="settle_estimatedOutput" value="${afEsc(d.estimatedOutput || '')}"></div>
+        <div class="form-group"><label class="form-label">报单产值(元)</label><input class="form-input" type="number" step="0.01" id="settle_reportedOutput" value="${afEsc(d.reportedOutput || '')}"></div>
+        <div class="form-group"><label class="form-label">实收产值(元)</label><input class="form-input" type="number" step="0.01" id="settle_receivedOutput" value="${afEsc(d.receivedOutput || '')}"></div>
       </div>
       <div id="settleWorkerList">${blocks.join('')}</div>
       <button type="button" class="btn btn-outline" style="margin-top:10px" onclick="addSettleWorkerRow('${afEsc(id)}')">+ 添加参与维修工程师</button>
@@ -4147,6 +4167,9 @@ function settleWarranty(id) {
     reporter: o.reporter || '',
     gssOrderNo: o.gssOrderNo || '',
     gssFee: o.gssFee || '',
+    estimatedOutput: o.estimatedOutput || '',
+    reportedOutput: o.reportedOutput || '',
+    receivedOutput: o.receivedOutput || '',
     defaultEngineer: o.engineer || '',
     workers: saved.length ? saved.slice(0, settleWorkerCount) : [{ engineer: o.engineer || '', hours: '', mileage: '' }]
   };
@@ -4159,6 +4182,9 @@ function collectSettleDraft() {
   settleDraft.reporter = val('settle_reporter');
   settleDraft.gssOrderNo = val('settle_gssOrderNo');
   settleDraft.gssFee = val('settle_gssFee');
+  settleDraft.estimatedOutput = val('settle_estimatedOutput');
+  settleDraft.reportedOutput = val('settle_reportedOutput');
+  settleDraft.receivedOutput = val('settle_receivedOutput');
   const workers = [];
   for (let i = 0; i < settleWorkerCount; i++) {
     workers.push({ engineer: val('settle_worker_' + i), hours: val('settle_hours_' + i), mileage: val('settle_mileage_' + i) });
@@ -4187,6 +4213,9 @@ function confirmSettleWarranty(id) {
   o.reporter = settleDraft.reporter;
   o.gssOrderNo = settleDraft.gssOrderNo || o.gssOrderNo || '';
   o.gssFee = settleDraft.gssFee;
+  o.estimatedOutput = settleDraft.estimatedOutput;
+  o.reportedOutput = settleDraft.reportedOutput;
+  o.receivedOutput = settleDraft.receivedOutput;
   o.settleWorkers = settleDraft.workers.filter(w => w.engineer || w.hours || w.mileage);
   // 旧字段（总费用/保外成交金额）不再录入，但保留历史值不被清空
   o.settledDate = todayStr();
@@ -4724,6 +4753,7 @@ const WN_COLUMN_MAP = {
   '完工日期':'completeDate','工程师备注':'engineerNote','工程师产值':'engineerOutput',
   '工程师产值分解':'engineerOutputDetail','报单员':'reporter','报单绩效':'reporterBonus',
   '建单日期':'submitDate','工单提交时间':'orderSubmitDate','GSS总费用':'gssFee',
+  '预估产值':'estimatedOutput','报单产值':'reportedOutput','实收产值':'receivedOutput',
   '保外成交金额':'outWarrantyAmount','总费用':'totalFee','订货日期':'orderDate',
   '订货成本':'orderCost','齐套日期':'readyDate','工程师领料时间':'engineerPickDate',
   '旧件接收日期':'oldPartReceiveDate','旧件返厂日期':'oldPartReturnDate',
@@ -4755,6 +4785,7 @@ const WN_DEFAULTS = {
   platformNote:'',gssOrderNo:'',startDate:'',needMaterial:'0',materialApplyDate:'',
   urgent:'0',materialReceiveDate:'',completeDate:'',engineerNote:'',engineerOutput:'',
   reporter:'',reporterBonus:'',submitDate:'',orderSubmitDate:'',gssFee:'0.0',
+  estimatedOutput:'',reportedOutput:'',receivedOutput:'',
   outWarrantyAmount:'0.0',totalFee:'0.0',orderDate:'',orderCost:'',readyDate:'',
   engineerPickDate:'',oldPartReceiveDate:'',oldPartReturnDate:'',oldPartNote:'',
   warehouseNote:''
