@@ -530,7 +530,14 @@ function loadData() {
         DATA_STALE = true;
         return getDefaultData();
       }
-      return afRepairStatusFacts(afEnsureNwIds({ ...getDefaultData(), ...d }));
+      const merged = { ...getDefaultData(), ...d };
+      // 2026-12-29 口径：编号非 NJ 的旧底账一律不展示、不回灌（即使离线或旧缓存）
+      if (typeof SHARED_STORE !== 'undefined' && SHARED_STORE.isLegacyOrderId) {
+        ['warrantyOrders', 'nonWarrantyOrders', 'unclassifiedOrders'].forEach(k => {
+          if (Array.isArray(merged[k])) merged[k] = merged[k].filter(o => !SHARED_STORE.isLegacyOrderId(o && o.id));
+        });
+      }
+      return afRepairStatusFacts(afEnsureNwIds(merged));
     }
   } catch(e) {}
   return afRepairStatusFacts(getDefaultData());

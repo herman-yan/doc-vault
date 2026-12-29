@@ -65,9 +65,9 @@
 
     function stampList(list) {
       if (!Array.isArray(list)) return [];
-      // 永久删除的历史工单不允许随任何快照重新推上云端
+      // 永久删除的历史工单、以及所有非 NJ 编号旧底账，不允许随任何快照重新推上云端
       var filtered = list.filter(function (o) {
-        return !(o && o.id && HARD_DELETED_ORDER_IDS[String(o.id)]);
+        return !(o && o.id && (HARD_DELETED_ORDER_IDS[String(o.id)] || isLegacyOrderId(o.id)));
       });
       if (!stampTouched) return filtered.slice();
       return filtered.map(function (o) {
@@ -127,13 +127,23 @@
   }
 
   // 已确认从云端永久删除的历史工单（跨设备硬性墓碑）。
-  // 与本机 af_deleted_ids 不同，它随代码下发，任何旧设备的旧缓存都无法把这 4 条带回云端。
+  // 与本机 af_deleted_ids 不同，它随代码下发，任何旧设备的旧缓存都无法把这些单带回云端。
   var HARD_DELETED_ORDER_IDS = {
     'E20260921-051': true,
     'E20260921-045': true,
     'E20260921-044': true,
     'E20260921-043': true
   };
+
+  // 2026-12-29 用户口径：仅保留 NJ-YYYYMMDD-NNN 编号，所有非 NJ 编号旧底账一律清除且禁止回灌。
+  // 旧底账实际编号形如 20260921-011 / E20260921-051 / G20261116-001 / A20261113-02，
+  // 共同特征是内嵌 8 位日期 + 2 位以上序号；单测中的 WN-1 等占位 id 不受影响。
+  function isLegacyOrderId(id) {
+    var s = String(id === undefined || id === null ? '' : id).trim();
+    if (!s) return false;
+    if (/^NJ-\d{8}-\d{3}$/.test(s)) return false;
+    return /\d{8}-\d{2,}/.test(s);
+  }
 
   // 已归类/删除的工单墓碑。服务端按 id 合并只认「新增/更新」，不认删除，
   // 若不处理，被删掉的待分类单会被下一次拉取从旧公共副本复活。
@@ -159,7 +169,10 @@
     ['warrantyOrders', 'nonWarrantyOrders', 'unclassifiedOrders'].forEach(function (k) {
       if (!Array.isArray(out[k])) return;
       out[k] = out[k].filter(function (o) {
-        return !(o && o.id && Object.prototype.hasOwnProperty.call(deleted, String(o.id)));
+        if (!o || !o.id) return true;
+        var id = String(o.id);
+        if (isLegacyOrderId(id)) return false;
+        return !Object.prototype.hasOwnProperty.call(deleted, id);
       });
     });
     return out;
@@ -210,7 +223,7 @@
       local[k] = local[k].filter(function (o) {
         if (!o || !o.id) return true;
         var id = String(o.id);
-        if (HARD_DELETED_ORDER_IDS[id]) { removed.push(id); return false; }
+        if (HARD_DELETED_ORDER_IDS[id] || isLegacyOrderId(id)) { removed.push(id); return false; }
         if (previousIds && previousIds[id] && !currentIds[id]) { removed.push(id); return false; }
         return true;
       });
@@ -231,6 +244,7 @@
       src.forEach(function (o) {
         if (!o || !o.id) return;
         var id = String(o.id);
+        if (isLegacyOrderId(id)) return;                                   // 非 NJ 编号旧底账，一律不补回
         if (known[id]) return;                                             // 本机任一账已有（含搬移目标账）
         if (Object.prototype.hasOwnProperty.call(deleted, id)) return;     // 本机墓碑：已归类/已删，不复活
         dst.push(o);
@@ -353,6 +367,7 @@
     packLocal: packLocal,
     applyToLocal: applyToLocal,
     readDeleted: readDeleted,
+    isLegacyOrderId: isLegacyOrderId,
     stripDeleted: stripDeleted,
     mergeMissingOrders: mergeMissingOrders,
     push: push,
