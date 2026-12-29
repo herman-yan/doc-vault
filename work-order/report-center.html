@@ -248,13 +248,18 @@ var RECORDS = [];
 var RAW = { wn: [], nw: [] };
 
 var DATA_VERSION = 'kz-20261119-v1';
+function onlyNjOrders(list) {
+  if (!Array.isArray(list)) return [];
+  if (typeof SHARED_STORE === 'undefined' || !SHARED_STORE.isLegacyOrderId) return list;
+  return list.filter(function (o) { return !SHARED_STORE.isLegacyOrderId(o && o.id); });
+}
 function loadRaw() {
   try {
     var d = JSON.parse(localStorage.getItem(STORAGE_KEY));
     if (d) {
       // 版本过期：忽略旧账，交由 boot 自动从站点重拉
       if (d.dataVersion && d.dataVersion !== DATA_VERSION) return { wn: [], nw: [] };
-      return { wn: d.warrantyOrders || [], nw: d.nonWarrantyOrders || [] };
+      return { wn: onlyNjOrders(d.warrantyOrders), nw: onlyNjOrders(d.nonWarrantyOrders) };
     }
   } catch (e) {}
   return { wn: [], nw: [] };
@@ -737,11 +742,11 @@ function handleImport(input) {
           if (t === 'warranty') {
             var m = mapRow(r, WN_COLUMN_MAP, wnDefs);
             if (!m.id) m.id = 'WN-' + (newWn.length + 1);
-            newWn.push(m);
+            if (onlyNjOrders([m]).length) newWn.push(m); else skipped++;
           } else if (t === 'nonwarranty') {
             var m2 = mapRow(r, NW_COLUMN_MAP, nwDefs);
             if (!m2.seq) m2.seq = String(newNw.length + 1);
-            newNw.push(m2);
+            if (onlyNjOrders([m2]).length) newNw.push(m2); else skipped++;
           } else skipped++;
         });
       });
@@ -803,9 +808,9 @@ function loadRemote() {
       fetch(bases[i] + 'data_nw.json').then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
     ]).then(function (res) {
       done = true;
-      RAW.wn = res[0]; RAW.nw = res[1];
+      RAW.wn = onlyNjOrders(res[0]); RAW.nw = onlyNjOrders(res[1]);
       persist(); recompute(); render();
-      setBar('✅ 已拉取最新台账：保内 ' + res[0].length + ' 单、保外 ' + res[1].length + ' 单。', 'success');
+      setBar('✅ 已拉取最新台账：保内 ' + RAW.wn.length + ' 单、保外 ' + RAW.nw.length + ' 单。', 'success');
     }).catch(function () { tryNext(i + 1); });
   }
   tryNext(0);
